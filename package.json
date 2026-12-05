@@ -1,7 +1,7 @@
 {
   "name": "bambu-status-mcp",
   "version": "1.0.0",
-  "description": "Status, camera, SD card file list and chamber light for several Bambu Lab printers (MCP server, stdio)",
+  "description": "Status, camera, SD card file list, chamber light and slicing for several Bambu Lab printers (MCP server, stdio)",
   "private": true,
   "type": "module",
   "main": "server.js",

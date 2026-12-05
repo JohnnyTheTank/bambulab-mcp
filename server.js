@@ -1,13 +1,14 @@
 #!/usr/bin/env node
 /**
  * bambu-status-mcp: status, camera, SD card file list and chamber light for several
- * Bambu Lab printers on the LAN. It never starts, pauses, stops or changes a print.
+ * Bambu Lab printers on the LAN, and slicing for them with Bambu Studio (slicer.js).
+ * It never starts, pauses, stops or changes a print.
  *
  * Printers come from a JSON file, by default ~/.config/bambu-status-mcp/printers.json
  * (override with BAMBU_PRINTERS_FILE):
  *
  *   { "a1": { "host": "192.168.1.50", "serial": "...", "access_code": "...",
- *             "model": "A1", "note": "0.4 mm nozzle" } }
+ *             "model": "A1", "note": "0.4 mm nozzle", "nozzle_mm": 0.4, "plate": "Textured PEI Plate" } }
  *
  * The file is read again on every call, so a new access code needs no restart.
  * Adding or renaming a printer does: the names are part of the tool schema.
@@ -24,6 +25,7 @@ import { Client as FtpClient } from "basic-ftp";
 import { z } from "zod";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
+import { PLATES, slice } from "./slicer.js";
 
 const CONFIG_PATH =
   process.env.BAMBU_PRINTERS_FILE || join(homedir(), ".config", "bambu-status-mcp", "printers.json");
@@ -36,6 +38,8 @@ const ConfigSchema = z.record(
     access_code: z.string().min(1),
     model: z.string().optional(),
     note: z.string().optional(),
+    nozzle_mm: z.number().positive().optional(),
+    plate: z.enum(PLATES).optional(),
   }),
 );
 
@@ -261,6 +265,24 @@ function summarize(r, partial) {
   return out;
 }
 
+/** What slicing needs from a report: the nozzle and the id of the spool the printer would print with. */
+function slicingFacts(report) {
+  const spools = [];
+  for (const unit of report.ams?.ams ?? []) {
+    for (const tray of unit.tray ?? []) {
+      if (tray.tray_type) spools.push({ id: String(Number(unit.id) * 4 + Number(tray.id)), filamentId: tray.tray_info_idx });
+    }
+  }
+  if (report.vt_tray?.tray_type) spools.push({ id: String(report.vt_tray.id), filamentId: report.vt_tray.tray_info_idx });
+  const active = spools.find((spool) => spool.id === String(report.ams?.tray_now));
+  const loaded = active ?? (spools.length === 1 ? spools[0] : undefined);
+  return {
+    nozzle: Number(report.nozzle_diameter) || undefined,
+    nozzleType: typeof report.nozzle_type === "string" ? report.nozzle_type : undefined,
+    loadedFilamentId: loaded?.filamentId || undefined,
+  };
+}
+
 // ---------------------------------------------------------------- camera (TLS, port 6000)
 
 /** The 80-byte login the A1 and P1 cameras expect: user "bblp" and the access code. */
@@ -432,7 +454,8 @@ const server = new McpServer(
     instructions: startupError
       ? `Bambu printer status, camera, file list and light. Not configured yet: ${startupError}`
       : `Status, camera pictures, SD card file lists and the chamber light of the user's Bambu Lab printers: ${printerList}. ` +
-        `This server cannot start, pause, stop or change a print.`,
+        `It also slices models for them with Bambu Studio. This server cannot start, pause, stop or change a print, ` +
+        `and it sends no file to a printer.`,
   },
 );
 
@@ -571,6 +594,87 @@ server.registerTool(
       return { content: [{ type: "text", text }] };
     } catch (error) {
       return failure(explain(printer, printers[printer], error));
+    }
+  },
+);
+
+server.registerTool(
+  "slice_model",
+  {
+    title: "Slice a model",
+    description:
+      `Slice a model (STL, 3MF, STEP or OBJ) for one printer with Bambu Studio and write a .gcode.3mf next to it. ` +
+      `It slices for the nozzle the printer reports and, unless told otherwise, for its loaded filament, its plate and ` +
+      `the standard process of that nozzle. Returns the presets used, the print time and the filament needed. ` +
+      `It only writes the file; nothing is sent to the printer. Printers: ${printerList || "none configured"}.`,
+    inputSchema: {
+      printer: printerArg.describe("Which printer to slice for."),
+      file: z.string().describe("Absolute path of the model."),
+      process: z
+        .string()
+        .optional()
+        .describe('Process preset by name, or a layer height in mm such as "0.16". Default: the standard preset of the nozzle.'),
+      filament: z
+        .string()
+        .optional()
+        .describe('Filament preset, product or material, such as "Bambu PETG HF" or "PETG". Default: the filament loaded in the printer.'),
+      plate: z.enum(PLATES).optional().describe("Build plate. Default: the printer's plate from the printer list, else Textured PEI Plate."),
+      settings: z
+        .record(z.string(), z.union([z.string(), z.number(), z.boolean()]))
+        .optional()
+        .describe(
+          'Process or filament settings to change, by Bambu Studio key, such as {"sparse_infill_density": "25%", "enable_support": true, "wall_loops": 3, "brim_type": "outer_only", "nozzle_temperature": 215}.',
+        ),
+      auto_orient: z.boolean().optional().describe("Let the slicer turn the model. Default false: it prints as modelled."),
+      output: z.string().optional().describe("Where to write the result; has to end in .gcode.3mf. Default: next to the model."),
+    },
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  },
+  async ({ printer, file, process: processName, filament, plate, settings, auto_orient: autoOrient, output }) => {
+    let printers;
+    try {
+      printers = loadPrinters();
+    } catch (error) {
+      return failure(error.message);
+    }
+    const target = printers[printer];
+    if (!target) return failure(`Unknown printer "${printer}". Configured: ${Object.keys(printers).join(", ")}.`);
+    if (!target.model) {
+      return failure(`Add "model" for ${printer} in ${CONFIG_PATH}, as Bambu Studio names it, for example "A1" or "A1 mini".`);
+    }
+
+    const notes = [];
+    let facts = {};
+    try {
+      facts = slicingFacts((await fetchReport(target, 5000)).report);
+    } catch {
+      notes.push(`${printer} did not answer, so the nozzle comes from the printer list and its loaded filament is unknown.`);
+    }
+    if (facts.nozzle && target.nozzle_mm && facts.nozzle !== target.nozzle_mm) {
+      notes.push(`The printer reports a ${facts.nozzle} mm nozzle, the printer list says ${target.nozzle_mm} mm. Sliced for ${facts.nozzle} mm.`);
+    }
+    const nozzle = facts.nozzle ?? target.nozzle_mm;
+    if (!nozzle) return failure(`${printer} did not answer and has no "nozzle_mm" in ${CONFIG_PATH}, so its nozzle is unknown.`);
+
+    try {
+      const summary = await slice({
+        printerName: printer,
+        model: target.model,
+        nozzle,
+        nozzleType: facts.nozzleType,
+        loadedFilamentId: facts.loadedFilamentId,
+        file,
+        process: processName,
+        filament,
+        plate: plate ?? target.plate,
+        settings,
+        autoOrient,
+        output,
+      });
+      if (notes.length > 0) summary.notes = [...notes, ...(summary.notes ?? [])];
+      return { content: [{ type: "text", text: JSON.stringify(summary) }] };
+    } catch (error) {
+      return failure(error.message);
     }
   },
 );

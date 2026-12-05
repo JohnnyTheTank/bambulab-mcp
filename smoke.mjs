@@ -1,8 +1,9 @@
 #!/usr/bin/env node
 /**
  * Smoke test: starts the server the way an MCP client does, lists its tools,
- * reads the status of every printer, counts the files on its SD card and saves one
- * camera picture per printer. It does not switch the light.
+ * reads the status of every printer, counts the files on its SD card, slices a 20 mm
+ * cube for it and saves one camera picture per printer. It does not switch the light
+ * and sends nothing to a printer.
  *
  *   node smoke.mjs [folder for the pictures]
  */
@@ -29,6 +30,15 @@ const status = await client.callTool({ name: "printer_status", arguments: {} });
 console.log("status:", status.isError ? "ERROR" : "ok");
 console.log(JSON.stringify(JSON.parse(status.content[0].text), null, 2));
 
+// A 20 mm cube to slice.
+const corners = [[0, 0, 0], [20, 0, 0], [20, 20, 0], [0, 20, 0], [0, 0, 20], [20, 0, 20], [20, 20, 20], [0, 20, 20]];
+const faces = [[0, 2, 1], [0, 3, 2], [4, 5, 6], [4, 6, 7], [0, 1, 5], [0, 5, 4], [1, 2, 6], [1, 6, 5], [2, 3, 7], [2, 7, 6], [3, 0, 4], [3, 4, 7]];
+const cube = join(outDir, "cube.stl");
+writeFileSync(
+  cube,
+  `solid cube\n${faces.map((face) => `facet normal 0 0 0\nouter loop\n${face.map((i) => `vertex ${corners[i].join(" ")}\n`).join("")}endloop\nendfacet\n`).join("")}endsolid cube\n`,
+);
+
 let failed = Boolean(status.isError);
 for (const name of Object.keys(JSON.parse(status.content[0].text))) {
   const files = await client.callTool({ name: "list_files", arguments: { printer: name } });
@@ -39,6 +49,9 @@ for (const name of Object.keys(JSON.parse(status.content[0].text))) {
     const folders = JSON.parse(files.content[0].text);
     console.log(`files ${name}: ${Object.entries(folders).map(([folder, list]) => `${folder} ${list.length}`).join(", ")}`);
   }
+  const sliced = await client.callTool({ name: "slice_model", arguments: { printer: name, file: cube } });
+  if (sliced.isError) failed = true;
+  console.log(`slice ${name}: ${sliced.isError ? "ERROR " : ""}${sliced.content[0]?.text}`);
   const shot = await client.callTool({ name: "camera_snapshot", arguments: { printer: name } });
   const image = shot.content.find((c) => c.type === "image");
   if (!image) {
