@@ -89,9 +89,11 @@ jobs:
           echo "$STUDIO_SHA256  studio.AppImage" | sha256sum -c -
           chmod +x studio.AppImage
           ./studio.AppImage --appimage-extract >/dev/null
-          ls squashfs-root squashfs-root/bin
-          ldd squashfs-root/bin/bambu-studio | grep "not found" || true
-          echo "BAMBU_STUDIO_PATH=$RUNNER_TEMP/squashfs-root/bin/bambu-studio" >> "$GITHUB_ENV"
+          # Its own libraries lie next to the program; AppRun would set this path.
+          lib="$RUNNER_TEMP/squashfs-root/bin"
+          if LD_LIBRARY_PATH="$lib" ldd "$lib/bambu-studio" | grep "not found"; then exit 1; fi
+          echo "LD_LIBRARY_PATH=$lib" >> "$GITHUB_ENV"
+          echo "BAMBU_STUDIO_PATH=$lib/bambu-studio" >> "$GITHUB_ENV"
       - name: Smoke test
         run: xvfb-run -a npx vitest run test/integration/smoke.test.ts
 
