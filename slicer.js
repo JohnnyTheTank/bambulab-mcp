@@ -226,6 +226,52 @@ function readFromArchive(file, entry) {
   );
 }
 
+const PROJECT_SETTINGS = "Metadata/project_settings.config";
+const MODEL_SETTINGS = "Metadata/model_settings.config";
+
+/** Settings in which a user preset differs from the system preset it is based on. */
+function userChanges(name) {
+  const parent = systemName(name);
+  if (parent === name) return [];
+  const [own, base] = [flatten(name), flatten(parent)];
+  return Object.keys(own).filter(
+    (key) => !METADATA_KEYS.has(key) && !/_settings_id$|^compatible_|^(version|is_custom_defined)$/.test(key) && String(own[key]) !== String(base[key]),
+  );
+}
+
+/**
+ * Completes the sliced file so that Bambu Studio's window keeps its settings.
+ *
+ * The window opens the file as a project and trusts only the settings listed in
+ * different_settings_to_system; it resets every other one to the system preset. The
+ * command line leaves that list empty, so brim, speeds or infill were lost as soon as the
+ * window sliced again. The plate type is written to the plate, because the window
+ * otherwise takes the one it used last with the printer.
+ */
+async function keepSettingsInStudio(archive, work, settings, { presetNames, changedKeys, plate }) {
+  const list = (keys) => [...new Set(keys)].filter((key) => key in settings).sort().join(";");
+  const [processName, filamentName] = presetNames;
+  const parent = (name) => (systemName(name) === name ? "" : systemName(name));
+  // One entry each for the process, the filament and the printer.
+  settings.different_settings_to_system = [
+    list([...changedKeys.process, ...userChanges(processName)]),
+    list([...changedKeys.filament, ...userChanges(filamentName)]),
+    "",
+  ];
+  settings.inherits_group = [parent(processName), parent(filamentName), ""];
+
+  const model = await readFromArchive(archive, MODEL_SETTINGS);
+  const withPlate = /key="bed_type"/.test(model)
+    ? model
+    : model.replace(/^(\s*)<metadata key="plater_name"[^>]*>/m, `$&$1<metadata key="bed_type" value="${plate}"/>`);
+  if (!withPlate.includes('key="bed_type"')) throw new Error("The sliced file has no plate to write the plate type to.");
+
+  mkdirSync(join(work, "Metadata"), { recursive: true });
+  writeFileSync(join(work, PROJECT_SETTINGS), JSON.stringify(settings, null, 4));
+  writeFileSync(join(work, MODEL_SETTINGS), withPlate);
+  await run("/usr/bin/zip", ["-q", "-X", archive, PROJECT_SETTINGS, MODEL_SETTINGS], { cwd: work });
+}
+
 const attribute = (xml, key) => new RegExp(`<metadata key="${key}" value="([^"]*)"`).exec(xml)?.[1];
 
 function duration(seconds) {
@@ -297,16 +343,19 @@ export async function slice(job) {
   // missing from them can still be a real setting. Whether the slicer knew a key is
   // checked after slicing, against the settings it wrote into the result.
   const changed = {};
+  const changedKeys = { process: [], filament: [] };
   for (const [key, value] of Object.entries(job.settings ?? {})) {
     if (METADATA_KEYS.has(key) || /_settings_id$|^compatible_|^curr_bed_type$/.test(key)) {
       throw new Error(`"${key}" cannot be changed as a setting.`);
     }
     if (key in filamentFlat && !(key in processFlat)) {
       filamentConfig[key] = settingValue(value, filamentFlat[key]);
+      changedKeys.filament.push(key);
     } else if (key in machine && !(key in processFlat)) {
       throw new Error(`"${key}" is a printer setting. Only process and filament settings can be changed.`);
     } else {
       processConfig[key] = settingValue(value, processFlat[key]);
+      changedKeys.process.push(key);
     }
     changed[key] = settingText(value);
   }
@@ -367,22 +416,21 @@ export async function slice(job) {
     }
 
     const notes = [];
-    if (Object.keys(changed).length > 0) {
-      let used = {};
-      try {
-        used = JSON.parse(await readFromArchive(sliced, "Metadata/project_settings.config"));
-      } catch {
-        throw new Error("The sliced file holds no readable settings, so the changed settings could not be checked.");
-      }
-      for (const [key, wanted] of Object.entries(changed)) {
-        if (!(key in used)) {
-          const similar = Object.keys(used).filter((k) => k.includes(key) || key.includes(k)).slice(0, 8);
-          throw new Error(`Bambu Studio knows no setting "${key}".${similar.length > 0 ? ` Similar: ${similar.join(", ")}.` : ""}`);
-        }
-        const value = [].concat(used[key])[0];
-        if (!sameSetting(value, wanted)) notes.push(`${key}: asked for ${wanted}, Bambu Studio used ${value}.`);
-      }
+    let used;
+    try {
+      used = JSON.parse(await readFromArchive(sliced, PROJECT_SETTINGS));
+    } catch {
+      throw new Error("The sliced file holds no readable settings, so they could not be checked.");
     }
+    for (const [key, wanted] of Object.entries(changed)) {
+      if (!(key in used)) {
+        const similar = Object.keys(used).filter((k) => k.includes(key) || key.includes(k)).slice(0, 8);
+        throw new Error(`Bambu Studio knows no setting "${key}".${similar.length > 0 ? ` Similar: ${similar.join(", ")}.` : ""}`);
+      }
+      const value = [].concat(used[key])[0];
+      if (!sameSetting(value, wanted)) notes.push(`${key}: asked for ${wanted}, Bambu Studio used ${value}.`);
+    }
+    await keepSettingsInStudio(sliced, work, used, { presetNames: [processName, filament.name], changedKeys, plate });
 
     const info = await readFromArchive(sliced, "Metadata/slice_info.config");
     writeFileSync(output, readFileSync(sliced));
@@ -399,8 +447,8 @@ export async function slice(job) {
     if (time) summary.print_time = time;
     const weight = Number(attribute(info, "weight"));
     if (weight > 0) summary.filament_g = weight;
-    const used = /<filament [^>]*used_m="([^"]*)"/.exec(info)?.[1];
-    if (Number(used) > 0) summary.filament_m = Number(used);
+    const metres = /<filament [^>]*used_m="([^"]*)"/.exec(info)?.[1];
+    if (Number(metres) > 0) summary.filament_m = Number(metres);
     // The timelapse note comes with every slice for these printers, also with timelapse off.
     const warnings = [...new Set([...info.matchAll(/<warning msg="([^"]*)"/g)].map((match) => match[1]))].filter(
       (message) => message !== "not_support_traditional_timelapse",

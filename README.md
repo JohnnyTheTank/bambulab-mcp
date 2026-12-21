@@ -70,6 +70,7 @@ process and filament presets.
 - The nozzle comes from the printer's live report, so a slice always fits the nozzle that is installed.
 - Without `filament` it uses the spool loaded in the printer, without `process` the standard preset of that nozzle.
 - `settings` changes single process or filament settings by their Bambu Studio key. After slicing, each one is checked against the settings in the result; an unknown key is an error.
+- Bambu Studio's window opens a `.gcode.3mf` as a project and resets every setting the file does not list as changed. The command line leaves that list empty, so the tool fills it in (`different_settings_to_system`) and writes the plate type to the plate. Changed settings show in orange in the window. It still has to slice again there; the result should have the same filament weight.
 - One filament and one plate per slice. For multi-colour prints use Bambu Studio's window.
 - The command line caps acceleration below the preset's value (6000 mm/s² on the A1 and A1 mini).
 
