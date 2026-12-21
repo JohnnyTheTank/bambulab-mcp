@@ -44,6 +44,12 @@ describe("announcements", () => {
   });
 
   it("ignores other devices and nonsense", () => {
+    // Only the exact field counts, and a second one does not replace the first.
+    const decoy = notify().replace("DevName.bambu.com: Mini", "DevNameXbambu.com: Other");
+    expect(parseAnnouncement(decoy)).not.toHaveProperty("name");
+    expect(parseAnnouncement(`${notify().trimEnd()}\r\nLocation: 192.168.1.66\r\n`)!.host).toBe(
+      "192.168.1.77",
+    );
     expect(parseAnnouncement(notify({ NT: "urn:schemas-upnp-org:device:Basic:1" }))).toBeUndefined();
     expect(parseAnnouncement(notify({ USN: "a b; rm" }))).toBeUndefined();
     expect(parseAnnouncement(notify({ Location: "8.8.8.8" }))).toBeUndefined();

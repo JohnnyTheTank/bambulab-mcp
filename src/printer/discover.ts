@@ -62,14 +62,17 @@ export function isLocalAddress(host: string): boolean {
 /** Reads one message; undefined when it is not from a Bambu printer or makes no sense. */
 export function parseAnnouncement(message: string): Announcement | undefined {
   if (!/^NOTIFY /.test(message) || !message.includes("urn:bambulab-com:device:3dprinter")) return undefined;
-  const field = (name: string) =>
-    new RegExp(`^${name.replaceAll(".", "\\.")}:[ \\t]*(.*?)[ \\t]*\\r?$`, "im").exec(message)?.[1] ||
-    undefined;
-  const serial = field("USN");
-  const host = field("Location")?.replace(/^https?:\/\//, "");
+  const fields = new Map<string, string>();
+  for (const line of message.split(/\r?\n/)) {
+    const colon = line.indexOf(":");
+    const key = line.slice(0, Math.max(0, colon)).trim().toLowerCase();
+    if (key && !fields.has(key)) fields.set(key, line.slice(colon + 1).trim());
+  }
+  const serial = fields.get("usn");
+  const host = fields.get("location")?.replace(/^https?:\/\//, "");
   if (!serial || !/^[A-Za-z0-9]{8,32}$/.test(serial) || !host || !isLocalAddress(host)) return undefined;
-  const model = MODEL_CODES[field("DevModel.bambu.com") ?? ""];
-  const name = field("DevName.bambu.com")?.replace(/\p{C}/gu, "").slice(0, 60);
+  const model = MODEL_CODES[fields.get("devmodel.bambu.com") ?? ""];
+  const name = fields.get("devname.bambu.com")?.replace(/\p{C}/gu, "").slice(0, 60);
   return { serial, host, ...(model ? { model } : {}), ...(name ? { name } : {}) };
 }
 
