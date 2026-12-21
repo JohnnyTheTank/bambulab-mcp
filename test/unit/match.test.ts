@@ -81,9 +81,21 @@ describe("slots", () => {
     expect(planSlots([f(1, "#111111"), f(2, "#222222")], report, { useAms: true }).mapping).toEqual([4, 1]);
   });
 
+  it("matches the closest colours first, whatever the order in the file", () => {
+    const slots = [tray("0", "PLA", "GFA01", "FFFFFFFF"), tray("1", "PLA", "GFA00", "000000FF")];
+    const f = (id: number, color: string) => ({ id, type: "PLA", color, tray_info_idx: "GFA00" });
+    const plan = planSlots(
+      [f(1, "#C0C0C0"), f(2, "#FFFFFF")],
+      { ams: { ams: [{ id: "0", tray: slots }] } },
+      { useAms: true },
+    );
+    expect(plan.mapping).toEqual([1, 0]);
+    expect(plan.uses[0]).toBe("PLA #C0C0C0 from AMS 1 slot 2 (PLA #000000)");
+  });
+
   it("does not print several filaments from the external spool", () => {
     const plan = planSlots([{ id: 1 }, { id: 2 }], {}, { useAms: false });
-    expect(plan.problems[0]).toMatch(/external spool holds only one/);
+    expect(plan.blocked[0]).toMatch(/holds only one/);
   });
 });
 

@@ -5,6 +5,7 @@
 ### Safer printing
 
 - `start_print` reads the file on the SD card before it starts it. A file for another printer model or nozzle is refused, and so is one whose materials are not loaded (`accept_filament_mismatch` accepts another material, nothing accepts another printer). Before, any file was started, from the active or the first slot.
+- An approval holds only for what was shown: if the job, the file or the spools changed meanwhile, the user is asked again.
 - Every filament gets the AMS slot with the same material and the closest colour. Without `confirm` the call says what would be printed, for how long and from which slots.
 - Stopping, deleting and starting ask with the client's own dialog when it has one and `confirm` is missing. `BAMBU_REQUIRE_DIALOG=true` accepts only the dialog.
 - `upload_file` refuses files for another printer, never replaces the file being printed, replaces others only with `overwrite: true`, and checks the size after the upload.

@@ -84,6 +84,7 @@ export function createServer({
     server,
     config,
     printers: printers ?? realPrinterClient(config),
+    asked: new Map(),
     runStudio,
     guiSystem,
     studio: () => {

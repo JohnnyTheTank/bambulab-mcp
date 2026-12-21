@@ -195,6 +195,14 @@ export function loadedSpools(report: RawReport): LoadedSpool[] {
   return spools;
 }
 
+/**
+ * What the printer has noted for the external spool, also next to an AMS, where the status leaves
+ * it out until it is in use. Undefined when no material is set.
+ */
+export function externalMaterial(report: RawReport): LoadedSpool | undefined {
+  return loadedSpools({ vt_tray: { ...report.vt_tray, id: "254" } })[0];
+}
+
 /** The hotends of a printer with more than one; empty for all others. */
 export function hotends(report: RawReport): NozzleStatus[] {
   const heads = report.device?.extruder?.info ?? [];

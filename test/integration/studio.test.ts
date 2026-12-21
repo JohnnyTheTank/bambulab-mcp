@@ -139,7 +139,7 @@ describe("slice_model", () => {
     const r = await c.call("slice_model", {
       ...args,
       more_files: [{ file: lid, filament: 2 }],
-      settings: { nozzle_temperature: 233 },
+      settings: { nozzle_temperature: [221, 243], wall_loops: 4 },
     });
     expect(r.isError).toBe(false);
     expect(r.data!.filaments).toEqual(["Bambu PLA Basic @BBL A1", "Bambu PETG HF @BBL A1"]);
@@ -148,8 +148,20 @@ describe("slice_model", () => {
     expect(run[run.indexOf("--load-filament-ids") + 1]).toBe("1,2");
     expect(run.slice(-2)).toEqual([model, lid]);
     const used = await settingsOf(r.data!.output as string);
-    expect(used.different_settings_to_system).toEqual(["", "nozzle_temperature", "nozzle_temperature", ""]);
+    expect(used.different_settings_to_system).toEqual([
+      "wall_loops",
+      "nozzle_temperature",
+      "nozzle_temperature",
+      "",
+    ]);
     expect(used.inherits_group).toHaveLength(4);
+
+    expect(r.data!.changed_settings).toEqual({ nozzle_temperature: "221, 243", wall_loops: "4" });
+    expect(r.text).not.toMatch(/asked for/);
+    const one = await c.call("slice_model", { ...args, settings: { nozzle_temperature: 255 } });
+    expect(one.text).toMatch(/needs one value per filament: a list of 2/);
+    const list = await c.call("slice_model", { ...args, settings: { wall_loops: [3, 4] } });
+    expect(list.text).toMatch(/not a filament setting/);
 
     expect((await c.call("slice_model", args)).text).toMatch(/Filament 2 is not used by the model/);
     const missing = await c.call("slice_model", { ...args, more_files: [{ file: lid, filament: 3 }] });

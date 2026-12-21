@@ -93,7 +93,7 @@ It asks for a name (`a1`, `garage-x1c`, …), the address, serial number, access
 | `host` | yes | IP address or host name on your network |
 | `serial` | yes | Serial number (Settings → Device) |
 | `access_code` | yes | LAN access code (Settings → WLAN / LAN only); never shown to the assistant |
-| `model` | for slicing | As Bambu Studio names it: `A1`, `A1 mini`, `P1S`, `X1 Carbon`, `H2D`, … (`x1c`, `a1mini` and similar are understood) |
+| `model` | for slicing, uploading and starting prints | As Bambu Studio names it: `A1`, `A1 mini`, `P1S`, `X1 Carbon`, `H2D`, … (`x1c`, `a1mini` and similar are understood) |
 | `note` | no | Shown to the assistant: nozzle, AMS, what the printer is for |
 | `nozzle_mm` | no | Used for slicing only when the printer does not answer; otherwise the printer reports its nozzle |
 | `plate` | no | `Textured PEI Plate` (default), `High Temp Plate`, `Cool Plate`, `Engineering Plate` or `Supertack Plate` |
@@ -268,7 +268,7 @@ The server talks to your printers on the LAN only, with the same protocols Bambu
 
 - Tools behind a switch that is off are not registered: the assistant does not see them at all.
 - `control_print` with `stop`, `delete_file` and `start_print` need your approval. Clients that can show dialogs (MCP elicitation) ask you directly; otherwise the model passes `confirm: true`, which the server's instructions allow only after you agreed in the conversation. The model sets that flag, so keep your client's tool approval on for these tools as a second guard, or set `BAMBU_REQUIRE_DIALOG=true`: then only the dialog counts.
-- `start_print` reads the file on the SD card first. It is refused when the file was sliced for another printer model or nozzle, when the materials are not loaded (you can accept a different material, never a different printer), and while the printer is busy. The approval names the plate, time, filament and slots.
+- `start_print` reads the file on the SD card first. It is refused when the file was sliced for another printer model or nozzle, when the materials are not loaded (you can accept a different material, never a different printer), while the printer is busy, and when one of these cannot be checked, for example because the printer list has no `model`. The approval names the plate, time, filament and slots, and holds only for that: when another job runs or a spool was swapped meanwhile, you are asked again.
 - `upload_file` refuses files for another printer or nozzle. It and `slice_model` replace an existing file only when told to.
 - Learnings (`record_learning`) are notes about slicing. They cannot switch anything on or replace an approval.
 - Access codes stay in the printer list. Results, errors and logs never contain them; RTSP addresses are shown as `bblp:***@`.
@@ -325,7 +325,7 @@ Resources: `bambu://printers`, `bambu://printer/{name}` (with live status), `bam
 - Without `filament` it uses the spool that is loaded (the active AMS slot), without `process` the standard preset of that nozzle. `list_presets` shows the names `process` and `filament` accept.
 - `settings` changes single process or filament settings by their Bambu Studio key (`sparse_infill_density`, `wall_loops`, `enable_support`, `brim_type`, …). After slicing each one is checked against the result; an unknown key is an error.
 - Bambu Studio's window opens a `.gcode.3mf` as a project and resets every setting the file does not list as changed. The command line leaves that list empty, so the server fills it in and writes the plate type to the plate: the file opens in the window with your changes (shown in orange).
-- Several filaments: `filaments` lists them as filament 1, 2, … A 3MF from Bambu Studio keeps its own assignment, painted colours included. STL, STEP and OBJ models get theirs from `file_filament` and `more_files`; `assemble: true` joins them into one object. Supports in another material: `support_filament` or `support_interface_filament` in `settings`. On the H2D Bambu Studio decides which nozzle prints which filament.
+- Several filaments: `filaments` lists them as filament 1, 2, … A 3MF from Bambu Studio keeps its own assignment, painted colours included. STL, STEP and OBJ models get theirs from `file_filament` and `more_files`; `assemble: true` joins them into one object. Supports in another material: `support_filament` or `support_interface_filament` in `settings`. A filament setting takes one value per filament then (`"nozzle_temperature": [220, 245]`). On the H2D Bambu Studio decides which nozzle prints which filament.
 - Print time, weight and metres are those of the first plate; for a 3MF with several plates the result lists each one.
 - The command line caps acceleration below the preset's value on some printers (6000 mm/s² on the A1 and A1 mini); a slice in the window can be a little faster.
 

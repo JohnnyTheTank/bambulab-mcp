@@ -105,6 +105,8 @@ export interface FakeCall {
 export function fakePrinters(reports: Record<string, RawReport | Error> = {}) {
   const calls: FakeCall[] = [];
   const files: Record<string, Listing> = {};
+  /** Printers that send only part of their report. */
+  const partial = new Set<string>();
   /** Files on the SD card with content, by "<printer>:<path>"; upload adds to it. */
   const card = new Map<string, Uint8Array>();
   const record = (method: string, p: PrinterEntry, ...args: unknown[]) =>
@@ -119,7 +121,7 @@ export function fakePrinters(reports: Record<string, RawReport | Error> = {}) {
   const client: PrinterClient = {
     report: async (p: PrinterEntry, _o?: CallOptions) => {
       record("report", p);
-      return { report: structuredClone(reportOf(p)), partial: false };
+      return { report: structuredClone(reportOf(p)), partial: partial.has(p.name) };
     },
     setLight: async (p, on) => {
       reportOf(p);
@@ -181,7 +183,7 @@ export function fakePrinters(reports: Record<string, RawReport | Error> = {}) {
       record("deleteFile", p, remote);
     },
   };
-  return { client, calls, files, card };
+  return { client, calls, files, card, partial, reports };
 }
 
 /** A sliced .gcode.3mf as Bambu Studio writes it, reduced to what the server reads. */
@@ -401,8 +403,8 @@ export function fakeStudioRunner(opts: { fail?: number; unknownKeys?: string[] }
       [machineFile!, processFile!, ...value("--load-filaments").split(";")].map(read),
     );
     const settings: Record<string, unknown> = { ...machine, ...process, ...filaments[0] };
-    for (const key of ["filament_settings_id", "filament_colour"])
-      settings[key] = filaments.flatMap((f) => f[key]);
+    for (const key of ["filament_settings_id", "filament_colour", "nozzle_temperature"])
+      if (filaments.some((f) => key in f)) settings[key] = filaments.flatMap((f) => f[key] ?? "");
     // Every input file prints with the filament named for it; all of them with the first by default.
     const ids = args.includes("--load-filament-ids")
       ? [...new Set(value("--load-filament-ids").split(",").map(Number))].sort()

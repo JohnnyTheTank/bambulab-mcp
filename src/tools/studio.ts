@@ -14,6 +14,8 @@ import { type Image, localPath, printerArg, READ, result, safe, type ToolEnv, WR
 /** Short wait for the printer before slicing: its nozzle and loaded spool are nice to have, not needed. */
 const PROBE_TIMEOUT_MS = 5000;
 
+const settingValue = z.union([z.string().max(500), z.number(), z.boolean()]);
+
 export function registerStudioTools(env: ToolEnv, known: string[]) {
   const { server, config } = env;
 
@@ -124,11 +126,14 @@ export function registerStudioTools(env: ToolEnv, known: string[]) {
             "Build plate. Default: the printer's plate from the printer list, else the model's default.",
           ),
         settings: z
-          .record(z.string().max(100), z.union([z.string().max(500), z.number(), z.boolean()]))
+          .record(
+            z.string().max(100),
+            z.union([settingValue, z.array(settingValue).min(1).max(MAX_FILAMENTS)]),
+          )
           .refine((r) => Object.keys(r).length <= 100, "at most 100 settings")
           .optional()
           .describe(
-            'Process or filament settings to change, by Bambu Studio key, e.g. {"sparse_infill_density": "25%", "enable_support": true, "wall_loops": 3, "brim_type": "outer_only", "nozzle_temperature": 215}.',
+            'Process or filament settings to change, by Bambu Studio key, e.g. {"sparse_infill_density": "25%", "enable_support": true, "wall_loops": 3, "brim_type": "outer_only", "nozzle_temperature": 215}. With several filaments a filament setting takes a list with one value per filament, e.g. "nozzle_temperature": [220, 245].',
           ),
         auto_orient: z
           .boolean()

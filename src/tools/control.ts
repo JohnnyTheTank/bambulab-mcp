@@ -19,7 +19,7 @@ import { checkRemotePath } from "../printer/ftps.js";
 import { MULTI_NOZZLE_MODELS, machineProblems, planSlots } from "../printer/match.js";
 import { FAN_INDEX } from "../printer/mqtt.js";
 import { ACTIVE_STATES, hotends, type RawReport, SPEED_BY_NAME, slicingFacts } from "../printer/status.js";
-import { getPrinter, studioModel } from "../printers.js";
+import { getPrinter, type PrinterEntry, studioModel } from "../printers.js";
 import { type Inspection, inspect3mf } from "../studio/inspect.js";
 import {
   approval,
@@ -43,6 +43,27 @@ const unconfirmed = (printer: string, what: string) =>
 async function stateOf(env: ToolEnv, printer: string, signal?: AbortSignal): Promise<RawReport> {
   const { value } = await onPrinter(env, printer, (p) => env.printers.report(p, { signal }));
   return value.report;
+}
+
+/** A complete report: a partial one can lack the state, the nozzle or the spools, and checks need them all. */
+async function fullStateOf(env: ToolEnv, printer: string, signal?: AbortSignal): Promise<RawReport> {
+  const { value } = await onPrinter(env, printer, (p) => env.printers.report(p, { signal }));
+  if (value.partial || typeof value.report.gcode_state !== "string")
+    throw new UserError(
+      `${printer} sent only part of its status, so nothing could be checked and nothing was done. Try again in a moment.`,
+    );
+  return value.report;
+}
+
+/** Throws when the file does not fit the printer or that cannot be told. */
+function requireFit(file: string, sliced: Inspection, printer: PrinterEntry, report: RawReport) {
+  const { problems, unknown } = machineProblems(sliced, printer, slicingFacts(report).nozzle);
+  if (problems.length)
+    throw new UserError(
+      `${file} does not fit ${printer.name}: ${problems.join("; ")}. Slice the model again for ${printer.name} (slice_model).`,
+    );
+  if (unknown.length)
+    throw new UserError(`Whether ${file} fits ${printer.name} cannot be checked: ${unknown.join("; ")}.`);
 }
 
 /** "x.gcode.3mf" on the card is the file of the running print. */
@@ -105,9 +126,14 @@ export function registerControlTools(env: ToolEnv, known: string[]) {
         throw new UserError(`${printer} is not paused (state ${state}).`);
       if (action === "stop") {
         const progress = report.mc_percent !== undefined ? `, ${Number(report.mc_percent)} % done` : "";
-        const open = approval(env, ctx, confirm, `Stopping the print on ${printer}`, [
-          `Job: ${report.subtask_name || "unknown"}${progress}. The print is lost.`,
-        ]);
+        const open = approval(
+          env,
+          ctx,
+          confirm,
+          `Stopping the print on ${printer}`,
+          [`Job: ${report.subtask_name || "unknown"}${progress}. The print is lost.`],
+          String(report.subtask_name ?? ""),
+        );
         if (open) return open;
       }
       const { value } = await onPrinter(env, printer, (p) =>
@@ -248,13 +274,8 @@ export function registerPrintTools(env: ToolEnv, known: string[]) {
 
       const sliced = await inspect3mf(file);
       if (!sliced.sliced) throw new UserError(`${file} is not sliced. slice_model slices it.`);
-      const report = await stateOf(env, printer, signal);
-      const entry = getPrinter(env.config, printer);
-      const { problems, unknown } = machineProblems(sliced, entry, slicingFacts(report).nozzle);
-      if (problems.length)
-        throw new UserError(
-          `${path.basename(file)} does not fit ${printer}: ${problems.join("; ")}. Slice the model again for ${printer} (slice_model).`,
-        );
+      const report = await fullStateOf(env, printer, signal);
+      requireFit(path.basename(file), sliced, getPrinter(env.config, printer), report);
       const { value: existing } = await onPrinter(env, printer, (p) =>
         env.printers.fileInfo(p, target, { signal }),
       );
@@ -276,17 +297,13 @@ export function registerPrintTools(env: ToolEnv, known: string[]) {
         );
       inspected.set(cardKey(printer, target, written), { ...sliced, thumbnail: undefined });
       return result(
-        [
-          `Uploaded ${path.basename(file)} (${Math.round(info.size / 1024)} KB) to ${target} on ${printer}${existing !== undefined ? ", replacing the old file" : ""}. start_print starts it once the user agreed.`,
-          ...unknown.map((u) => `Note: ${u}`),
-        ].join("\n"),
+        `Uploaded ${path.basename(file)} (${Math.round(info.size / 1024)} KB) to ${target} on ${printer}${existing !== undefined ? ", replacing the old file" : ""}. start_print starts it once the user agreed.`,
         {
           printer,
           file,
           path: target,
           size_kb: Math.round(info.size / 1024),
           replaced: existing !== undefined,
-          ...(unknown.length ? { notes: unknown } : {}),
         },
       );
     }),
@@ -341,14 +358,18 @@ export function registerPrintTools(env: ToolEnv, known: string[]) {
       const file = checkRemotePath(args.path);
       if (!/\.gcode\.3mf$/i.test(file)) throw new UserError("start_print takes a sliced .gcode.3mf.");
       const entry = getPrinter(env.config, name);
-      const report = await stateOf(env, name, signal);
+      let report = await fullStateOf(env, name, signal);
       if (MULTI_NOZZLE_MODELS.has(studioModel(entry.model ?? "")) || hotends(report).length > 1)
         throw new UserError(
           `${name} has several nozzles, and this server cannot tell it which nozzle prints which filament. Open the file with open_in_bambu_studio; the user starts it from there.`,
         );
-      const state = String(report.gcode_state ?? "UNKNOWN");
-      if (ACTIVE_STATES.has(state))
-        throw new UserError(`${name} is busy (state ${state}). Wait until the current print is done.`);
+      const refuseWhenBusy = () => {
+        if (ACTIVE_STATES.has(String(report.gcode_state)))
+          throw new UserError(
+            `${name} is busy (state ${report.gcode_state}). Wait until the current print is done.`,
+          );
+      };
+      refuseWhenBusy();
 
       const { value: info } = await onPrinter(env, name, (p) => env.printers.fileInfo(p, file, { signal }));
       if (!info)
@@ -356,8 +377,14 @@ export function registerPrintTools(env: ToolEnv, known: string[]) {
           `There is no ${file} on ${name}. list_files shows its files, upload_file adds one.`,
         );
       const key = cardKey(name, file, info);
-      const sliced = inspected.get(key) ?? (await inspectRemote(env, name, file, signal));
-      inspected.set(key, { ...sliced, thumbnail: undefined });
+      let sliced = inspected.get(key);
+      if (!sliced) {
+        sliced = { ...(await inspectRemote(env, name, file, signal)), thumbnail: undefined };
+        inspected.set(key, sliced);
+        // That can take minutes: somebody may have started a print or changed a spool meanwhile.
+        report = await fullStateOf(env, name, signal);
+        refuseWhenBusy();
+      }
       const plates = sliced.plates.filter((p) => p.print_seconds !== undefined);
       if (!plates.length) throw new UserError(`${file} holds no sliced plate. slice_model slices a model.`);
       const numbers = plates.map((p) => p.index).join(", ");
@@ -366,11 +393,7 @@ export function registerPrintTools(env: ToolEnv, known: string[]) {
       const plate = args.plate === undefined ? plates[0] : plates.find((p) => p.index === args.plate);
       if (!plate) throw new UserError(`${file} has no sliced plate ${args.plate}; it holds ${numbers}.`);
 
-      const machine = machineProblems(sliced, entry, slicingFacts(report).nozzle);
-      if (machine.problems.length)
-        throw new UserError(
-          `${file} cannot be printed on ${name}: ${machine.problems.join("; ")}. Slice the model again for ${name} (slice_model).`,
-        );
+      requireFit(file, sliced, entry, report);
       if (!plate.filaments.length)
         throw new UserError(
           `${file} does not say which filament plate ${plate.index} uses, so it cannot be checked. Slice the model again (slice_model).`,
@@ -386,18 +409,17 @@ export function registerPrintTools(env: ToolEnv, known: string[]) {
         mapping: args.ams_mapping,
         total: sliced.filaments?.length,
       });
-      const unmapped = plate.filaments.some((f) => (plan.mapping[f.id - 1] ?? -1) < 0);
-      if (plan.problems.length && (!args.accept_filament_mismatch || unmapped)) {
+      const wrong = [...plan.blocked, ...(args.accept_filament_mismatch ? [] : plan.mismatched)];
+      if (wrong.length) {
         throw new UserError(
-          `${file} does not match what is loaded in ${name}: ${plan.problems.join("; ")}. Load the right filament, slice for the loaded one, or choose the slots with ams_mapping.${unmapped ? "" : " If the user knows about the difference and wants it anyway: accept_filament_mismatch: true."}`,
+          `${file} does not match what is loaded in ${name}: ${wrong.join("; ")}. Load the right filament, slice for the loaded one, or choose the slots with ams_mapping.${plan.blocked.length ? "" : " If the user knows about the difference and wants it anyway: accept_filament_mismatch: true."}`,
         );
       }
 
-      const source = plan.uses.join(", ") || (useAms ? "the AMS" : "the external spool");
+      const source = plan.uses.join(", ");
       const notes = [
-        ...machine.unknown,
         ...plan.notes,
-        ...plan.problems.map((p) => `Material differs, accepted: ${p}.`),
+        ...plan.mismatched.map((p) => `Material differs, accepted: ${p}.`),
         ...(plate.warnings.length ? [`Slicer warnings: ${plate.warnings.join(", ")}`] : []),
       ];
       const open = approval(env, ctx, args.confirm, `Starting ${file} on ${name}`, [

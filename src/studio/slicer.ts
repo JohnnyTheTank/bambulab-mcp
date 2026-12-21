@@ -85,6 +85,8 @@ export const runStudio: StudioRunner = (bin, args, { cwd, timeoutMs, signal }) =
   });
 
 type SettingValue = string | number | boolean;
+/** A list holds one value per filament. */
+type SettingInput = SettingValue | SettingValue[];
 
 const settingText = (value: SettingValue) =>
   typeof value === "boolean" ? (value ? "1" : "0") : String(value);
@@ -157,7 +159,7 @@ export interface SliceJob {
   spools?: LoadedSpool[];
   plate?: string;
   /** Process or filament settings to change. */
-  settings?: Record<string, SettingValue>;
+  settings?: Record<string, SettingInput>;
   autoOrient?: boolean;
   /** Where to write the sliced file; default next to the model. */
   output?: string;
@@ -354,25 +356,37 @@ export async function slice(job: SliceJob, deps: SliceDeps): Promise<SliceSummar
   // them can still be a real setting. Whether the slicer knew a key is checked after slicing,
   // against the settings it wrote into the result.
   const changed: Record<string, string> = {};
+  const expected: { key: string; wanted: string; filament: number }[] = [];
   const changedKeys = { process: [] as string[], filament: [] as string[] };
   for (const [key, value] of Object.entries(job.settings ?? {})) {
     if (METADATA_KEYS.has(key) || /_settings_id$|^compatible_|^curr_bed_type$/.test(key)) {
       throw new UserError(`"${key}" cannot be changed as a setting.`);
     }
     if (filamentFlats.some((flat) => key in flat) && !(key in processFlat)) {
+      const values = Array.isArray(value) ? value : [value];
+      if (values.length !== filaments.length)
+        throw new UserError(
+          `"${key}" is a filament setting and needs one value per filament: a list of ${filaments.length}, e.g. [${filaments.map(() => settingText(values[0] ?? "")).join(", ")}]. One value for all could be wrong for another material.`,
+        );
       filamentConfigs.forEach((config, i) => {
-        config[key] = settingValue(value, filamentFlats[i]![key]);
+        config[key] = settingValue(values[i]!, filamentFlats[i]![key]);
       });
       changedKeys.filament.push(key);
+      changed[key] = values.map(settingText).join(", ");
+      expected.push(...values.map((v, i) => ({ key, wanted: settingText(v), filament: i })));
+      continue;
     } else if (key in machine && !(key in processFlat)) {
       throw new UserError(
         `"${key}" is a printer setting. Only process and filament settings can be changed.`,
       );
+    } else if (Array.isArray(value)) {
+      throw new UserError(`"${key}" is not a filament setting; it takes one value, not a list.`);
     } else {
       processConfig[key] = settingValue(value, processFlat[key]);
       changedKeys.process.push(key);
     }
     changed[key] = settingText(value);
+    expected.push({ key, wanted: changed[key], filament: 0 });
   }
 
   await mkdir(path.dirname(output), { recursive: true });
@@ -457,7 +471,9 @@ export async function slice(job: SliceJob, deps: SliceDeps): Promise<SliceSummar
       throw new UserError("The sliced file holds no readable settings, so they could not be checked.");
     }
     const notes: string[] = [];
-    for (const [key, wanted] of Object.entries(changed)) {
+    // A project can bring more filaments than were given; those keep what the command line wrote.
+    const names = ([] as unknown[]).concat(used.filament_settings_id ?? filaments.map((f) => f.name));
+    for (const { key, wanted, filament: number } of expected) {
       if (!(key in used)) {
         const similar = Object.keys(used)
           .filter((k) => k.includes(key) || key.includes(k))
@@ -466,8 +482,13 @@ export async function slice(job: SliceJob, deps: SliceDeps): Promise<SliceSummar
           `Bambu Studio knows no setting "${key}".${similar.length > 0 ? ` Similar: ${similar.join(", ")}.` : ""}`,
         );
       }
-      const value = first(used[key]);
-      if (!sameSetting(value, wanted)) notes.push(`${key}: asked for ${wanted}, Bambu Studio used ${value}.`);
+      // Some settings come once per filament, on printers with several nozzles once per nozzle type too.
+      const values = ([] as unknown[]).concat(used[key]);
+      const value = values[number * Math.max(1, Math.floor(values.length / names.length))];
+      if (!sameSetting(value, wanted))
+        notes.push(
+          `${key}${number ? ` of filament ${number + 1}` : ""}: asked for ${wanted}, Bambu Studio used ${value}.`,
+        );
     }
 
     // Bambu Studio's window opens the file as a project and trusts only the settings listed in
@@ -480,8 +501,6 @@ export async function slice(job: SliceJob, deps: SliceDeps): Promise<SliceSummar
         .sort()
         .join(";");
     const parent = (name: string) => (lib.systemName(name) === name ? "" : lib.systemName(name));
-    // A project can bring more filaments than were given; those keep what the command line wrote.
-    const names = ([] as unknown[]).concat(used.filament_settings_id ?? filaments.map((f) => f.name));
     const written = (key: string, i: number) => {
       const value = ([] as unknown[]).concat(used[key] ?? [])[i];
       return typeof value === "string" ? value : "";

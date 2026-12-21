@@ -96,11 +96,14 @@ export function registerLearningTools(env: ToolEnv, known: string[]) {
       const matching = all.filter((l) => !category || l.category === category);
       // learnings.json can be changed by hand: the same caps as in list_presets, on every field.
       const learnings = matching.slice(-MAX_LISTED).map((l) => ({
-        ...l,
+        id: l.id,
+        category: l.category,
         text: shown(l.text, MAX_TEXT),
         reason: shown(l.reason, MAX_REASON),
         ...(l.printer ? { printer: shown(l.printer, 80) } : {}),
         ...(l.filament ? { filament: shown(l.filament, 80) } : {}),
+        created_at: shown(l.created_at, 30),
+        ...(l.forgotten_at ? { forgotten_at: shown(l.forgotten_at, 30) } : {}),
         ...(l.forgotten_reason ? { forgotten_reason: shown(l.forgotten_reason, MAX_REASON) } : {}),
       }));
       const lines = learnings.map(

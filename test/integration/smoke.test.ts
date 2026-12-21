@@ -132,9 +132,11 @@ describe.skipIf(!real)("with the real Bambu Studio", { timeout: 180_000 }, () =>
       more_files: [{ file: text, filament: 2 }],
       filaments: ["PETG Basic", "Bambu PLA Basic"],
       assemble: true,
+      settings: { nozzle_temperature: [246, 217] },
     };
     const r = await c.call("slice_model", args);
     expect(r.isError, r.text).toBe(false);
+    expect(r.text).not.toMatch(/asked for/);
     const info = await inspect3mf(r.data!.output as string);
     expect(info.plates[0]!.objects).toHaveLength(1);
     expect(info.plates[0]!.filaments).toMatchObject([
@@ -176,8 +178,14 @@ describe.skipIf(!real)("with the real Bambu Studio", { timeout: 180_000 }, () =>
       ["h2d", "Bambu Lab H2D 0.4 nozzle"],
       ["a1mini", "Bambu Lab A1 mini 0.6 nozzle"],
     ]) {
-      const r = await c.call("slice_model", { printer, file: cube, filament: "Bambu PLA Basic" });
+      const r = await c.call("slice_model", {
+        printer,
+        file: cube,
+        filaments: ["Bambu PLA Basic", "Bambu PETG HF"],
+        settings: { nozzle_temperature: [216, 244] },
+      });
       expect(r.isError, r.text).toBe(false);
+      expect(r.text).not.toMatch(/asked for/);
       expect(r.data!.printer).toBe(name);
     }
   });
