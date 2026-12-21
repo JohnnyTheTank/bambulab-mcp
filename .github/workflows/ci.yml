@@ -1,0 +1,69 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+# A new push to a pull request cancels the run of the push before; runs on main all finish.
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  # Tests on every operating system the MCPB bundle supports and both Node versions in use;
+  # lint, typecheck, build and the package contents once, on Linux with Node 24.
+  check:
+    name: check (${{ matrix.os }}, Node ${{ matrix.node }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+        node: [22, 24]
+    env:
+      FULL: ${{ matrix.os == 'ubuntu-latest' && matrix.node == 24 }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ${{ matrix.node }}
+          cache: npm
+      - run: npm ci
+      - if: env.FULL == 'true'
+        run: npm run lint
+      - if: env.FULL == 'true'
+        run: npm run typecheck
+      - if: env.FULL == 'true'
+        run: npm run build
+      # No printer and no Bambu Studio here: the tests use fake printers and a fake command line.
+      - run: npm test
+      # The MCPB bundle builds, and the npm package carries the server and the printer dashboard.
+      - name: Bundle and package contents
+        if: env.FULL == 'true'
+        run: |
+          npm run bundle
+          ls -l build/*.mcpb
+          npm pack --dry-run --json > "$RUNNER_TEMP/pack.json"
+          node -e '
+            const files = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8"))[0].files.map((f) => f.path);
+            const missing = ["dist/index.js", "dist/dashboard.html"].filter((f) => !files.includes(f));
+            if (missing.length) { console.error("::error::npm package lacks " + missing.join(", ")); process.exit(1); }
+            console.log(files.join("\n"));
+          ' "$RUNNER_TEMP/pack.json"
+
+  secrets:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: gitleaks/gitleaks-action@e0c47f4f8be36e29cdc102c57e68cb5cbf0e8d1e # v3.0.0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

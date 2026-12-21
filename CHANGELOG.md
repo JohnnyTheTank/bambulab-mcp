@@ -1,0 +1,36 @@
+# Changelog — bambulab-mcp
+
+## 1.0.0 — 2026-12-21
+
+First release under the new name, on npm as `bambulab-mcp` and in the MCP Registry as `io.github.JohnnyTheTank/bambulab-mcp`. It replaces `bambu-status-mcp` (a single `server.js`): TypeScript, MCP SDK v2, tests through a real MCP client.
+
+### Printers
+
+- `printer_status` for one printer or all: state, job, stage, progress, layer, remaining and finish time, temperatures, nozzle, fans, AMS spools with colour and remaining amount, HMS errors; the last job when idle.
+- `camera_snapshot` for A1 and P1 series (port 6000) and, new, X1, H2 and P2 series over RTSP with ffmpeg.
+- `list_files`, `set_light`.
+- Live dashboard as an MCP App (`show_dashboard`, also opened by `printer_status`): cards per printer with progress, temperatures, spools, errors, camera picture and light switch, refreshed every 15 s.
+
+### Bambu Studio
+
+- `slice_model` as before (nozzle from the printer, loaded filament, verified `settings`, settings kept when the file is opened in the window), plus a note when no filament was found and the default was used.
+- New: `list_presets`, `inspect_3mf` (time, filament, objects, warnings, changed settings, plate thumbnail), `open_in_bambu_studio`.
+- Bambu Studio is found on macOS, Windows and Linux (`BAMBU_STUDIO_PATH`; `BAMBU_STUDIO_APP` still works).
+
+### Control, behind opt-in switches
+
+- `BAMBU_ALLOW_CONTROL=true`: `control_print` (pause, resume, stop), `set_speed`, `set_fan`, `delete_file`.
+- `BAMBU_ALLOW_PRINT=true`: `upload_file`, `start_print`.
+- Without the switches these tools are not registered. Stopping, deleting and starting need `confirm: true`; `start_print` is refused while the printer is busy.
+
+### Setup
+
+- `npx -y bambulab-mcp --init` adds a printer step by step with a connection test and writes the list with permissions 600.
+- `--check` and the tool `check_setup` report printers, Bambu Studio, presets, ffmpeg and the switches, and test every printer.
+- The printer list moved to `~/.config/bambulab-mcp/printers.json`; `~/.config/bambu-status-mcp/printers.json` is still read when the new file does not exist.
+- Resources `bambu://printers`, `bambu://printer/{name}`, `bambu://presets/{name}`; prompts `check_printers`, `prepare_print`, `watch_print`.
+- One-click bundle for Claude Desktop (`.mcpb`).
+
+### Security
+
+- Access codes never appear in results, errors or logs; RTSP addresses are redacted.

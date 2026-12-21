@@ -1,0 +1,64 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.JohnnyTheTank/bambulab-mcp",
+  "title": "Bambu Lab MCP",
+  "description": "Bambu Lab printers on your LAN and Bambu Studio: status, camera, files, light, slicing, 3MF checks.",
+  "repository": {
+    "url": "https://github.com/JohnnyTheTank/bambulab-mcp",
+    "source": "github"
+  },
+  "websiteUrl": "https://github.com/JohnnyTheTank/bambulab-mcp",
+  "version": "1.0.0",
+  "packages": [
+    {
+      "registryType": "npm",
+      "identifier": "bambulab-mcp",
+      "version": "1.0.0",
+      "transport": {
+        "type": "stdio"
+      },
+      "environmentVariables": [
+        {
+          "name": "BAMBU_PRINTERS_FILE",
+          "description": "Printer list (default ~/.config/bambulab-mcp/printers.json); create it with npx -y bambulab-mcp --init",
+          "isRequired": false
+        },
+        {
+          "name": "BAMBU_STUDIO_PATH",
+          "description": "Bambu Studio executable or BambuStudio.app (default: auto-detect)",
+          "isRequired": false
+        },
+        {
+          "name": "BAMBU_STUDIO_USER_DIR",
+          "description": "Folder with Bambu Studio's saved user presets (default: Bambu Studio's own per operating system)",
+          "isRequired": false
+        },
+        {
+          "name": "BAMBU_FFMPEG_PATH",
+          "description": "ffmpeg for the RTSP cameras of X1, H2 and P2 printers (default: ffmpeg on PATH)",
+          "isRequired": false
+        },
+        {
+          "name": "BAMBU_ALLOW_CONTROL",
+          "description": "true: pause, resume, stop, speed, fans and deleting files on the SD card (default false)",
+          "isRequired": false
+        },
+        {
+          "name": "BAMBU_ALLOW_PRINT",
+          "description": "true: uploading files to a printer and starting prints (default false)",
+          "isRequired": false
+        },
+        {
+          "name": "BAMBU_MQTT_TIMEOUT_MS",
+          "description": "Limit for one exchange with a printer in ms (default 10000)",
+          "isRequired": false
+        },
+        {
+          "name": "BAMBU_SLICE_TIMEOUT_MS",
+          "description": "Limit for one Bambu Studio slicing run in ms (default 900000)",
+          "isRequired": false
+        }
+      ]
+    }
+  ]
+}
