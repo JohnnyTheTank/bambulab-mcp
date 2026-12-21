@@ -5,6 +5,7 @@
 import type { Config } from "../config.js";
 import { cameraProtocol, type PrinterEntry } from "../printers.js";
 import { fetchFramePort6000, fetchFrameRtsp } from "./camera.js";
+import { type Announcement, listenForPrinters } from "./discover.js";
 import {
   deleteFile,
   downloadFile,
@@ -14,6 +15,7 @@ import {
   type RemoteFile,
   uploadFile,
 } from "./ftps.js";
+import { verifyIdentity } from "./identity.js";
 import {
   controlPrint,
   type Fan,
@@ -24,7 +26,9 @@ import {
   setLight,
   setSpeedLevel,
   startPrint,
+  watchReports,
 } from "./mqtt.js";
+import { Relocator } from "./relocate.js";
 import type { RawReport } from "./status.js";
 
 export interface CallOptions {
@@ -35,6 +39,15 @@ export interface CallOptions {
 
 export interface PrinterClient {
   report(p: PrinterEntry, o?: CallOptions): Promise<{ report: RawReport; partial: boolean }>;
+  /**
+   * Keeps a connection open and hands the merged report to `onReport` after every change, until it
+   * returns true or the time is up. Throws when the printer is gone for a while.
+   */
+  watch(
+    p: PrinterEntry,
+    onReport: (report: RawReport) => boolean,
+    o: { timeoutMs: number; signal?: AbortSignal },
+  ): Promise<void>;
   setLight(p: PrinterEntry, on: boolean, o?: CallOptions): Promise<{ confirmed: boolean }>;
   control(p: PrinterEntry, action: PrintAction, o?: CallOptions): Promise<{ confirmed: boolean }>;
   speed(p: PrinterEntry, level: 1 | 2 | 3 | 4, o?: CallOptions): Promise<{ confirmed: boolean }>;
@@ -48,6 +61,10 @@ export interface PrinterClient {
   download(p: PrinterEntry, remotePath: string, localPath: string, o?: CallOptions): Promise<void>;
   upload(p: PrinterEntry, localPath: string, remotePath: string, o?: CallOptions): Promise<void>;
   deleteFile(p: PrinterEntry, remotePath: string, o?: CallOptions): Promise<void>;
+  /** Printers that announce themselves on the network. Unproven: anybody can send such a message. */
+  discover(o?: CallOptions): Promise<Announcement[]>;
+  /** The printer's address when it was found at another one than the printer list says. */
+  movedTo(p: PrinterEntry): string | undefined;
 }
 
 const CAMERA_TIMEOUT_MS = 15_000;
@@ -57,27 +74,39 @@ const TRANSFER_TIMEOUT_MS = 120_000;
 
 export function realPrinterClient(config: Config): PrinterClient {
   const mqtt = (o?: CallOptions) => ({ timeoutMs: o?.timeoutMs ?? config.mqttTimeoutMs, signal: o?.signal });
+  const relocator = new Relocator({
+    listen: listenForPrinters,
+    verify: (host, serial) => verifyIdentity(host, serial),
+  });
+  /** Every call goes through here, so a printer with a new address is found by all of them. */
+  const at = <T>(p: PrinterEntry, o: CallOptions | undefined, call: (p: PrinterEntry) => Promise<T>) =>
+    relocator.run(p, o?.signal, call);
   return {
-    report: (p, o) => fetchReport(p, mqtt(o)),
-    setLight: (p, on, o) => setLight(p, on, mqtt(o)),
-    control: (p, action, o) => controlPrint(p, action, mqtt(o)),
-    speed: (p, level, o) => setSpeedLevel(p, level, mqtt(o)),
-    fan: (p, fan, percent, o) => setFan(p, fan, percent, mqtt(o)),
-    startPrint: (p, opts, o) => startPrint(p, opts, mqtt(o)),
+    report: (p, o) => at(p, o, (q) => fetchReport(q, mqtt(o))),
+    watch: (p, onReport, o) => at(p, o, (q) => watchReports(q, onReport, o)),
+    setLight: (p, on, o) => at(p, o, (q) => setLight(q, on, mqtt(o))),
+    control: (p, action, o) => at(p, o, (q) => controlPrint(q, action, mqtt(o))),
+    speed: (p, level, o) => at(p, o, (q) => setSpeedLevel(q, level, mqtt(o))),
+    fan: (p, fan, percent, o) => at(p, o, (q) => setFan(q, fan, percent, mqtt(o))),
+    startPrint: (p, opts, o) => at(p, o, (q) => startPrint(q, opts, mqtt(o))),
     snapshot: async (p, o) => {
       const protocol = cameraProtocol(p);
       const opts = { timeoutMs: o?.timeoutMs ?? CAMERA_TIMEOUT_MS, signal: o?.signal };
       if (protocol === "none")
         throw new Error('the camera is switched off for this printer ("camera": "none")');
-      if (protocol === "rtsp") return fetchFrameRtsp(p, config.ffmpegPath ?? "ffmpeg", opts);
-      return fetchFramePort6000(p, opts);
+      if (protocol === "rtsp") return at(p, o, (q) => fetchFrameRtsp(q, config.ffmpegPath ?? "ffmpeg", opts));
+      return at(p, o, (q) => fetchFramePort6000(q, opts));
     },
-    listFiles: (p, folder, o) => listFiles(p, folder, o?.timeoutMs ?? FTP_TIMEOUT_MS),
-    fileInfo: (p, remote, o) => fileInfo(p, remote, o?.timeoutMs ?? FTP_TIMEOUT_MS),
-    download: (p, remote, local, o) => downloadFile(p, remote, local, o?.timeoutMs ?? TRANSFER_TIMEOUT_MS),
-    upload: async (p, local, remote, o) => {
-      await uploadFile(p, local, remote, o?.timeoutMs ?? TRANSFER_TIMEOUT_MS);
-    },
-    deleteFile: (p, remote, o) => deleteFile(p, remote, o?.timeoutMs ?? FTP_TIMEOUT_MS),
+    listFiles: (p, folder, o) => at(p, o, (q) => listFiles(q, folder, o?.timeoutMs ?? FTP_TIMEOUT_MS)),
+    fileInfo: (p, remote, o) => at(p, o, (q) => fileInfo(q, remote, o?.timeoutMs ?? FTP_TIMEOUT_MS)),
+    download: (p, remote, local, o) =>
+      at(p, o, (q) => downloadFile(q, remote, local, o?.timeoutMs ?? TRANSFER_TIMEOUT_MS)),
+    upload: (p, local, remote, o) =>
+      at(p, o, async (q) => {
+        await uploadFile(q, local, remote, o?.timeoutMs ?? TRANSFER_TIMEOUT_MS);
+      }),
+    deleteFile: (p, remote, o) => at(p, o, (q) => deleteFile(q, remote, o?.timeoutMs ?? FTP_TIMEOUT_MS)),
+    discover: (o) => listenForPrinters(o),
+    movedTo: (p) => relocator.movedTo(p),
   };
 }

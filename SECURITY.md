@@ -25,6 +25,8 @@ In scope:
   (stop, delete, start) without `confirm: true` or an accepted dialog; with `BAMBU_REQUIRE_DIALOG`,
   any of them without the dialog.
 - `start_print` starting a file that was sliced for another printer model or nozzle.
+- Found printers: the access code sent to an address that was found on the network before the device
+  there has proved with a Bambu Lab certificate that it is the printer with that serial number.
 - Learnings: text in `learnings.json` that makes the server do more than show it.
 - Starting programs: command injection into Bambu Studio, ffmpeg or the `open` command through
   tool arguments, file names or printer list values.
@@ -35,8 +37,8 @@ In scope:
 Out of scope:
 
 - Vulnerabilities in the printers' firmware, Bambu Studio or ffmpeg — report them to their makers.
-- The printers' LAN protocols themselves: they use self-signed certificates (TLS verification is
-  off) and one access code for everything. Anyone on your network with the access code controls
-  the printer, with or without this server. Use it on a network you trust.
+- The printers' LAN protocols themselves: TLS verification is off for the address in the
+  printer list, and one access code opens everything. Anyone on your network with it controls the
+  printer, with or without this server. Use it on a network you trust.
 - What a user allows: with the switches on and tool approval off in the client, the model can act
   on the printer within the limits above.

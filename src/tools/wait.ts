@@ -1,0 +1,172 @@
+/** wait_for_print: waits until a running print is done, stops, pauses or reports an error. */
+import type { ServerContext } from "@modelcontextprotocol/server";
+import * as z from "zod/v4";
+import { explainPrinterError } from "../errors.js";
+import { isActive, isRunning, type PrintEvent, printEvent } from "../printer/events.js";
+import type { RawReport } from "../printer/status.js";
+import { getPrinter } from "../printers.js";
+import { describeState, statusText } from "./printers.js";
+import { onPrinter, printerArg, READ, result, safe, type ToolEnv } from "./util.js";
+
+const DEFAULT_MINUTES = 3;
+const MAX_MINUTES = 60;
+/** Right after a start or a resume, the printer still reports the old state for some seconds. */
+const SETTLE_MS = 15_000;
+
+type Outcome = PrintEvent | "not_printing" | "still_printing" | "connection_lost";
+
+function headline(name: string, job: string, outcome: Outcome, report: RawReport, minutes: number): string {
+  switch (outcome) {
+    case "finished":
+      return `${name}: ${job} is finished.`;
+    case "failed":
+      return `${name}: ${job} failed or was stopped.`;
+    case "ended":
+      return `${name}: ${job} has ended; the printer is idle.`;
+    case "paused":
+      return `${name}: ${job} is paused and waits for somebody.`;
+    case "error":
+      return `${name}: a new error during ${job}; the print goes on.`;
+    case "percent":
+      return `${name}: ${job} has reached ${report.mc_percent} %.`;
+    case "layer":
+      return `${name}: ${job} has reached layer ${report.layer_num}.`;
+    case "not_printing":
+      return `${name} is not printing, so there is nothing to wait for.`;
+    case "still_printing":
+      return `${name}: ${job} is still printing after ${minutes} min of waiting, nothing happened. Call wait_for_print again to go on waiting.`;
+    case "connection_lost":
+      return `${name}: the connection broke while waiting and the printer has not answered since. Whether ${job} goes on is unknown.`;
+  }
+}
+
+/** Tells the client how far the print is; clients that show progress ask for it with a token. */
+function progressReporter(ctx: ServerContext, name: string) {
+  const token = (ctx.mcpReq._meta as { progressToken?: string | number } | undefined)?.progressToken;
+  let last = -1;
+  return (report: RawReport) => {
+    const percent = Number(report.mc_percent);
+    if (token === undefined || !(percent > last) || percent > 100) return;
+    last = percent;
+    const layer = report.total_layer_num ? `, layer ${report.layer_num ?? 0}/${report.total_layer_num}` : "";
+    void ctx.mcpReq
+      .notify({
+        method: "notifications/progress",
+        params: {
+          progressToken: token,
+          progress: percent,
+          total: 100,
+          message: `${name}: ${percent} %${layer}`,
+        },
+      })
+      .catch(() => undefined);
+  };
+}
+
+export function registerWaitTool(env: ToolEnv, known: string[]) {
+  env.server.registerTool(
+    "wait_for_print",
+    {
+      title: "Wait for a print",
+      description: `Bambu Lab: waits until something happens to the running print and returns what: finished, failed or stopped, paused (also when the filament runs out), or a new error; with \`until_percent\` or \`until_layer\` also when that point is reached. When nothing is printing or the print is already paused, it returns after about 15 seconds. After \`max_minutes\` (default ${DEFAULT_MINUTES}) without an event it returns \`event: "still_printing"\` with the current status. Many clients cut off calls that take longer than a few minutes. Only reads; it changes nothing on the printer.`,
+      inputSchema: z.object({
+        printer: printerArg(known),
+        until_percent: z.number().int().min(1).max(100).optional().describe("Also return at this progress."),
+        until_layer: z.number().int().min(1).optional().describe("Also return at this layer, e.g. 2."),
+        max_minutes: z
+          .number()
+          .min(0.5)
+          .max(MAX_MINUTES)
+          .optional()
+          .describe(`Longest wait, up to ${MAX_MINUTES}. Default ${DEFAULT_MINUTES}.`),
+        snapshot: z.boolean().optional().describe("Add a camera picture of the moment it returns."),
+      }),
+      annotations: READ,
+    },
+    safe(async (args, ctx) => {
+      const { printer: name } = args;
+      const signal = ctx.mcpReq.signal;
+      const minutes = args.max_minutes ?? DEFAULT_MINUTES;
+      const until = { percent: args.until_percent, layer: args.until_layer };
+      const began = Date.now();
+      const left = () => Math.max(1000, minutes * 60_000 - (Date.now() - began));
+      const read = async () => {
+        const { value } = await onPrinter(env, name, (p) => env.printers.report(p, { signal }));
+        return value;
+      };
+
+      let current = await read();
+      let start = current.report;
+      if (!isRunning(start)) {
+        await onPrinter(env, name, (p) =>
+          env.printers.watch(
+            p,
+            (report) => {
+              if (!isRunning(report)) return false;
+              start = structuredClone(report);
+              return true;
+            },
+            { timeoutMs: Math.min(SETTLE_MS, left()), signal },
+          ),
+        );
+      }
+
+      let outcome: Outcome;
+      if (!isRunning(start)) outcome = isActive(start) ? "paused" : "not_printing";
+      else {
+        const progress = progressReporter(ctx, name);
+        let event = printEvent(start, start, until);
+        outcome = event ?? "still_printing";
+        if (!event) {
+          try {
+            await onPrinter(env, name, (p) =>
+              env.printers.watch(
+                p,
+                (report) => {
+                  progress(report);
+                  event = printEvent(start, report, until);
+                  return event !== undefined;
+                },
+                { timeoutMs: left(), signal },
+              ),
+            );
+            outcome = event ?? "still_printing";
+          } catch (e) {
+            if (signal.aborted) throw e;
+            outcome = "connection_lost";
+          }
+        }
+        // The message with the event can lack the rest, e.g. the error that belongs to a pause.
+        const latest = outcome === "connection_lost" ? undefined : await read().catch(() => undefined);
+        if (signal.aborted) signal.throwIfAborted();
+        if (latest && !latest.partial) {
+          current = latest;
+          outcome = printEvent(start, latest.report, until) ?? outcome;
+        }
+      }
+
+      const printer = getPrinter(env.config, name);
+      const waited = Math.round((Date.now() - began) / 6000) / 10;
+      const job = start.subtask_name ? `"${start.subtask_name}"` : "the print";
+      const lines = [headline(name, job, outcome, current.report, waited)];
+      const known = outcome !== "connection_lost";
+      const state = known ? await describeState(env, printer, current.report, current.partial) : undefined;
+      if (state) lines.push(statusText([state]));
+      const data = {
+        printer: name,
+        event: outcome,
+        waited_min: waited,
+        ...(state && "status" in state ? { status: state.status } : {}),
+      };
+      if (!args.snapshot || !known) return result(lines.join("\n"), data);
+      try {
+        const jpeg = await env.printers.snapshot(printer, { signal });
+        return result(lines.join("\n"), {}, [{ data: jpeg.toString("base64"), mimeType: "image/jpeg" }]);
+      } catch (e) {
+        if (signal.aborted) throw e;
+        lines.push(`No camera picture: ${explainPrinterError(name, printer, env.config.printersFile, e)}`);
+        return result(lines.join("\n"), data);
+      }
+    }),
+  );
+}

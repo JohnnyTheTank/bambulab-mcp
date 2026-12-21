@@ -6,6 +6,7 @@
 import { type FileInfo, Client as FtpClient } from "basic-ftp";
 import { UserError } from "../errors.js";
 import type { PrinterConfig } from "../printers.js";
+import { printerTls } from "./identity.js";
 
 export const MAX_FILES_PER_FOLDER = 100;
 /** Without a folder: the top level plus these folders, where prints and recordings are kept. */
@@ -87,7 +88,7 @@ async function connect(printer: PrinterConfig, timeoutMs: number): Promise<FtpCl
       password: printer.access_code,
       secure: "implicit",
       // The host is needed so the data connection resumes the TLS session of the control connection.
-      secureOptions: { rejectUnauthorized: false, host: printer.host },
+      secureOptions: { ...printerTls(printer), host: printer.host },
     });
     return client;
   } catch (e) {

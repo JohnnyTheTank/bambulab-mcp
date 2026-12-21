@@ -4,7 +4,13 @@ import * as z from "zod/v4";
 import { explainPrinterError, UserError } from "../errors.js";
 import { checkRemotePath, DEFAULT_FOLDERS, type Listing } from "../printer/ftps.js";
 import { type RawReport, type StatusSummary, statusLine, summarizeReport } from "../printer/status.js";
-import { cameraProtocol, describePrinters, loadPrinters, publicPrinter } from "../printers.js";
+import {
+  cameraProtocol,
+  describePrinters,
+  loadPrinters,
+  type PrinterEntry,
+  publicPrinter,
+} from "../printers.js";
 import {
   DASHBOARD_META,
   onPrinter,
@@ -16,10 +22,39 @@ import {
   WRITE_IDEMPOTENT,
 } from "./util.js";
 
-export type PrinterState =
-  | { name: string; model?: string; note?: string; camera: string; status: StatusSummary }
-  | { name: string; model?: string; note?: string; camera: string; error: string }
-  | { name: string; model?: string; note?: string; camera: string; raw: RawReport };
+interface PrinterHead {
+  name: string;
+  model?: string;
+  note?: string;
+  camera: string;
+  /** The address in use when the printer was not at the one in the printer list. */
+  moved_to?: string;
+}
+
+export type PrinterState = PrinterHead & ({ status: StatusSummary } | { error: string } | { raw: RawReport });
+
+const head = (p: PrinterEntry): PrinterHead => ({
+  name: p.name,
+  ...(p.model ? { model: p.model } : {}),
+  ...(p.note ? { note: p.note } : {}),
+  camera: cameraProtocol(p),
+});
+
+/** A report as printer_status shows it. */
+export async function describeState(
+  env: Pick<ToolEnv, "printers" | "errorText">,
+  p: PrinterEntry,
+  report: RawReport,
+  partial: boolean,
+): Promise<PrinterState> {
+  const explain = await env.errorText(p, report);
+  const moved = env.printers.movedTo(p);
+  return {
+    ...head(p),
+    ...(moved ? { moved_to: moved } : {}),
+    status: summarizeReport(report, partial, new Date(), explain),
+  };
+}
 
 /** Status of the named printers (all when none is named), side by side; a printer that fails has `error`. */
 export async function collectStatus(
@@ -34,20 +69,13 @@ export async function collectStatus(
   const wanted = printer ? [printers[printer]!] : Object.values(printers);
   return Promise.all(
     wanted.map(async (p): Promise<PrinterState> => {
-      const head = {
-        name: p.name,
-        ...(p.model ? { model: p.model } : {}),
-        ...(p.note ? { note: p.note } : {}),
-        camera: cameraProtocol(p),
-      };
       try {
         const { report, partial } = await env.printers.report(p, { signal: opts.signal });
-        if (opts.full) return { ...head, raw: report };
-        const explain = await env.errorText(p, report);
-        return { ...head, status: summarizeReport(report, partial, new Date(), explain) };
+        if (opts.full) return { ...head(p), raw: report };
+        return await describeState(env, p, report, partial);
       } catch (e) {
         if ((e as Error)?.name === "AbortError") throw e;
-        return { ...head, error: explainPrinterError(p.name, p, env.config.printersFile, e) };
+        return { ...head(p), error: explainPrinterError(p.name, p, env.config.printersFile, e) };
       }
     }),
   );
@@ -79,7 +107,10 @@ export function statusText(states: PrinterState[]): string {
             .join(", "),
         )
         .join("; ");
-      return [line, filaments && `  filament: ${filaments}`, units && `  AMS: ${units}`]
+      const moved =
+        s.moved_to &&
+        `  address: found at ${s.moved_to}, not at the one in the printer list; enter it there as "host" (or reserve it in the router)`;
+      return [line, moved, filaments && `  filament: ${filaments}`, units && `  AMS: ${units}`]
         .filter(Boolean)
         .join("\n");
     })

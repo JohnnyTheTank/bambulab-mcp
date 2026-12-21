@@ -89,6 +89,12 @@ export async function runSetupCheck(config: Config, deps: SetupDeps = {}): Promi
   // Live probe
   if (printers && deps.probe && deps.printers) {
     const client = deps.printers;
+    const announced = client.discover({ signal: deps.signal }).catch((e: Error) => {
+      if (e?.name === "AbortError") throw e;
+      return undefined;
+    });
+    // A rejection is handled where it is awaited, after the probes.
+    announced.catch(() => undefined);
     const probes = await Promise.all(
       Object.values(printers).map(async (p) => {
         try {
@@ -105,6 +111,23 @@ export async function runSetupCheck(config: Config, deps: SetupDeps = {}): Promi
       if (probe.ok) lines.push(`- ${probe.name} answers (state ${probe.state}).`);
       else problems.push(probe.error!);
     }
+    for (const p of Object.values(printers)) {
+      const moved = client.movedTo(p);
+      if (moved)
+        hints.push(
+          `${p.name} is at ${moved} now, not at ${p.host}. The server found it there; enter the new address as "host" in ${config.printersFile}, or reserve one in the router.`,
+        );
+    }
+    const listed = new Set(Object.values(printers).map((p) => p.serial));
+    // No serial numbers: --init shows them to the user in the terminal.
+    const others = (await announced)
+      ?.filter((a) => !listed.has(a.serial))
+      .map(({ host, model, name }) => ({ host, ...(model ? { model } : {}), ...(name ? { name } : {}) }));
+    if (others) data.other_printers = others;
+    for (const o of others ?? [])
+      hints.push(
+        `${o.name ? `"${o.name}"` : "A printer"} (${o.model ?? "unknown model"}) at ${o.host} is on this network but not in the printer list. The user adds it with \`npx -y bambulab-mcp-v2 --init\`.`,
+      );
   }
 
   // ffmpeg for RTSP cameras
@@ -205,9 +228,12 @@ export function registerSetupTools(env: ToolEnv) {
     {
       title: "Check the setup",
       description:
-        "Bambu Lab: reports the printer list (names, models, addresses, camera type; never access codes), Bambu Studio and its presets, ffmpeg for RTSP cameras, and whether print control and starting prints are allowed. Says what is missing. `probe_printers` also checks that every printer answers.",
+        "Bambu Lab: reports the printer list (names, models, addresses, camera type; never access codes), Bambu Studio and its presets, ffmpeg for RTSP cameras, and whether print control and starting prints are allowed. Says what is missing. `probe_printers` also checks that every printer answers and names printers on the network that are not in the list.",
       inputSchema: z.object({
-        probe_printers: z.boolean().optional().describe("Also connect to every printer (a few seconds)."),
+        probe_printers: z
+          .boolean()
+          .optional()
+          .describe("Also connect to every printer and look for others (about ten seconds)."),
       }),
       annotations: READ,
     },

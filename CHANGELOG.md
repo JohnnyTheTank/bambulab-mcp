@@ -1,5 +1,12 @@
 # Changelog — bambulab-mcp-v2
 
+## 1.2.0 — 2026-12-21
+
+- Printers with a new IP address are found again. When a printer does not answer, the server listens for its announcement on the network and goes on at the new address, after the device there has proved with its Bambu Lab certificate that it is this printer.
+- `--init` lists the printers on the network: pick one, enter a name and the access code. `check_setup` with `probe_printers` names printers that are not in the list yet.
+- New tool `wait_for_print`: waits until a print is finished, fails, pauses or reports a new error, or reaches a layer or a percentage; with a camera picture on request.
+- A printer that is off is reported as such ("does not announce itself on this network"). The first call takes up to 6.5 seconds longer for that, further ones within a minute do not.
+
 ## 1.1.0 — 2026-12-21
 
 ### Safer printing

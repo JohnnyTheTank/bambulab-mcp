@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { IDLE_REPORT, PRINTING_REPORT } from "../fakes.js";
+import { IDLE_REPORT, PRINTERS, PRINTING_REPORT } from "../fakes.js";
 import { type Connected, connect, type TestEnv, testEnv } from "../helpers.js";
 
 let t: TestEnv;
@@ -15,6 +15,7 @@ const DEFAULT_TOOLS = [
   "camera_snapshot",
   "list_files",
   "set_light",
+  "wait_for_print",
   "show_dashboard",
   "slice_model",
   "list_presets",
@@ -145,6 +146,31 @@ describe("printer tools", () => {
     const probed = await c.call("check_setup", { probe_printers: true });
     expect(probed.text).toMatch(/- a1 answers \(state RUNNING\)/);
     expect(probed.text).toMatch(/x1c: no answer/);
+  });
+});
+
+describe("printers on the network", () => {
+  beforeEach(async () => {
+    t = await testEnv();
+    c = await connect(t);
+  });
+
+  it("names a new address and printers that are not in the list, without serial numbers", async () => {
+    c.printers.moved.set("a1", "192.168.1.77");
+    c.printers.announced.push(
+      { serial: PRINTERS.a1.serial, host: "192.168.1.77", model: "A1" },
+      { serial: "0390NEWSERIAL", host: "192.168.1.88", model: "P1S", name: "Garage" },
+    );
+    const setup = await c.call("check_setup", { probe_printers: true });
+    expect(setup.text).toMatch(/a1 is at 192\.168\.1\.77 now, not at 192\.0\.2\.10/);
+    expect(setup.text).toMatch(
+      /"Garage" \(P1S\) at 192\.168\.1\.88 is on this network but not in the printer list/,
+    );
+    expect(setup.data!.other_printers).toEqual([{ host: "192.168.1.88", model: "P1S", name: "Garage" }]);
+    expect(JSON.stringify(setup.data)).not.toContain("0390NEWSERIAL");
+    const status = await c.call("printer_status", { printer: "a1" });
+    expect(status.text).toMatch(/found at 192\.168\.1\.77/);
+    expect(status.data!.printers).toMatchObject([{ moved_to: "192.168.1.77" }]);
   });
 });
 

@@ -37,6 +37,8 @@ you: "What are my printers doing?"
  └─ printer_status ─► a1: RUNNING "bracket", 63 %, layer 88/140, done at 16:40 · a1mini: IDLE
 you: "Show me the A1."
  └─ set_light on ─► camera_snapshot ─► a picture of the print bed
+you: "Tell me when the first layer is done, with a picture."
+ └─ wait_for_print (until_layer 2, snapshot) ─► layer 2 reached ─► a picture of the first layer
 you: "Slice ~/models/hook.3mf for the A1 mini, PETG, 4 walls."
  └─ list_presets ─► slice_model ─► hook.gcode.3mf, 42 min, 11.8 g PETG HF, 0.6 mm nozzle
  └─ open_in_bambu_studio ─► the sliced plate in your Bambu Studio window
@@ -55,7 +57,7 @@ More to ask for:
 
 ## Quickstart
 
-You need the **printer details** in every case: IP address, serial number and LAN access code, all on the printer's screen (Settings → WLAN / LAN only, Settings → Device). Slicing needs **Bambu Studio** on this computer. **Claude Desktop** installs the server in one click from a bundle; other clients need **Node.js 22** or newer.
+You need the **LAN access code** from the printer's screen (Settings → WLAN / LAN only). The IP address and serial number are found on the network; they are on the screen too, should that fail. Slicing needs **Bambu Studio** on this computer. **Claude Desktop** installs the server in one click from a bundle; other clients need **Node.js 22** or newer.
 
 ### 1. Add your printers
 
@@ -63,7 +65,7 @@ You need the **printer details** in every case: IP address, serial number and LA
 npx -y bambulab-mcp-v2 --init
 ```
 
-It asks for a name (`a1`, `garage-x1c`, …), the address, serial number, access code, model, an optional note for the assistant ("0.4 mm nozzle, AMS lite") and the build plate, tests the connection and saves the printer to `~/.config/bambulab-mcp-v2/printers.json` with permissions `600`. Run it again for every printer. The file is read on every call, so a new printer or a changed access code works at once.
+It lists the Bambu printers it hears on your network, so you pick one and enter a name (`a1`, `garage-x1c`, …) and the access code. A printer that is not found is entered by hand with address, serial number and model. Then it asks for an optional note for the assistant ("0.4 mm nozzle, AMS lite") and the build plate, tests the connection and saves the printer to `~/.config/bambulab-mcp-v2/printers.json` with permissions `600`. Run it again for every printer. The file is read on every call, so a new printer or a changed access code works at once.
 
 <details>
 <summary>The printer list by hand</summary>
@@ -90,7 +92,7 @@ It asks for a name (`a1`, `garage-x1c`, …), the address, serial number, access
 
 | Field | Required | Meaning |
 |---|---|---|
-| `host` | yes | IP address or host name on your network |
+| `host` | yes | IP address or host name on your network. When the router gives the printer another address, the server finds it again |
 | `serial` | yes | Serial number (Settings → Device) |
 | `access_code` | yes | LAN access code (Settings → WLAN / LAN only); never shown to the assistant |
 | `model` | for slicing, uploading and starting prints | As Bambu Studio names it: `A1`, `A1 mini`, `P1S`, `X1 Carbon`, `H2D`, … (`x1c`, `a1mini` and similar are understood) |
@@ -107,6 +109,7 @@ Names use `a-z`, `0-9`, `_` and `-`. Keep the file private (`chmod 600`): it hol
 <summary>The printer does not answer</summary>
 
 - The printer and this computer must be on the same network, and the printer awake.
+- A new IP address is not a problem: when a printer does not answer, the server listens up to 6.5 seconds for its announcement and goes on at the new address. `printer_status` and `check_setup` then name the address to enter in the list. This needs incoming UDP on ports 2021 and 1990, which a firewall, a guest network or Docker can block.
 - Newer firmware lets third-party software on the LAN only with **LAN only mode** and **Developer mode** switched on (Settings → WLAN on the printer). Without them the printer refuses the connection although the access code is right.
 - The access code changes when you switch LAN only mode on or off: read it again on the screen.
 - `npx -y bambulab-mcp-v2 --check` tests every printer and says which one fails and why.
@@ -257,11 +260,11 @@ Instructions and client configurations: https://github.com/JohnnyTheTank/bambula
 
 ## Security model
 
-The server talks to your printers on the LAN only, with the same protocols Bambu Studio uses in LAN mode (MQTT on port 8883, the camera on port 6000 or RTSP on 322, FTPS on 990). It calls no cloud service and no language model.
+The server talks to your printers on the LAN only, with the same protocols Bambu Studio uses in LAN mode (MQTT on port 8883, the camera on port 6000 or RTSP on 322, FTPS on 990). When a printer does not answer, and in `--init` and `check_setup`, it also listens for the printers' announcements on UDP ports 2021 and 1990. It calls no cloud service and no language model.
 
 | Level | Switch | Tools |
 |---|---|---|
-| Look | always on | `printer_status`, `camera_snapshot`, `list_files`, `show_dashboard`, `check_setup`, the Bambu Studio tools |
+| Look | always on | `printer_status`, `wait_for_print`, `camera_snapshot`, `list_files`, `show_dashboard`, `check_setup`, the Bambu Studio tools |
 | Light | always on | `set_light` (the chamber light, nothing else) |
 | Control | `BAMBU_ALLOW_CONTROL=true` | `control_print` (pause, resume, stop), `set_speed`, `set_fan`, `delete_file` |
 | Print | `BAMBU_ALLOW_PRINT=true` | `upload_file`, `start_print` |
@@ -272,7 +275,8 @@ The server talks to your printers on the LAN only, with the same protocols Bambu
 - `upload_file` refuses files for another printer or nozzle. It and `slice_model` replace an existing file only when told to.
 - Learnings (`record_learning`) are notes about slicing. They cannot switch anything on or replace an approval.
 - Access codes stay in the printer list. Results, errors and logs never contain them; RTSP addresses are shown as `bblp:***@`.
-- The printers use self-signed certificates, so TLS verification is off for them. Use the server on a network you trust.
+- For the address in your printer list TLS verification is off. Use the server on a network you trust.
+- An address the server found on the network is not trusted: anybody there can claim to be your printer. Before the access code is sent, the device has to show a certificate signed by Bambu Lab with your printer's serial number.
 
 Without the switches, the server hands a sliced file over with `open_in_bambu_studio`, and you send it to the printer from Bambu Studio.
 
@@ -297,8 +301,9 @@ All optional. Set them in the `env` block of your client's configuration ([`.env
 
 | Tool | What it does |
 |---|---|
-| `check_setup` | Printers (names, models, addresses, camera type), Bambu Studio and its presets, ffmpeg, the control switches; `probe_printers` tests every printer |
+| `check_setup` | Printers (names, models, addresses, camera type), Bambu Studio and its presets, ffmpeg, the control switches; `probe_printers` tests every printer and names printers on the network that are not in the list |
 | `printer_status` | Live status of one printer or all: state, job, stage, progress, layer, remaining and finish time, temperatures, nozzle, fans, AMS spools with colour and remaining amount, humidity and temperature of an AMS with sensors, HMS errors with their meaning (from Bambu Studio's files). `full: true` adds the raw report. Opens the dashboard in clients with MCP Apps |
+| `wait_for_print` | Waits until the running print is finished, fails, is paused (also when the filament runs out) or reports a new error; `until_percent` and `until_layer` add a point to wait for, `snapshot` a camera picture. Returns after `max_minutes` (default 3, up to 60) with the status when nothing happened |
 | `show_dashboard` | The live printer dashboard in the chat: state, progress, temperatures, spools, errors, a camera picture and the light switch per printer, refreshed every 15 s. Clients without MCP Apps get the status as text |
 | `camera_snapshot` | One JPEG from a printer's camera: A1 and P1 series over port 6000, X1, H2 and P2 series over RTSP with ffmpeg |
 | `list_files` | Files on the SD card, newest first, with size and date; without `folder` the top level, `/cache`, `/model` and `/timelapse` |
@@ -347,6 +352,8 @@ What went wrong once should not go wrong again: when you correct the assistant o
 
 - LAN only. The Bambu cloud, Bambu Handy and printers on other networks are not supported.
 - After `set_light` or a control command the status can show the old state for a few seconds.
+- `wait_for_print` works while the chat is open and the assistant is waiting; it does not send notifications later. Many clients cut off long calls, so for a long print the assistant calls it again and again, which uses tokens: ask for the finish time instead when hours are left.
+- A printer with a new address is found only on the same network segment. The new address is kept until the server ends, not written to your printer list.
 - Fan values may be set again by the print's G-code at the next layer.
 - The RTSP camera (X1, H2, P2) needs ffmpeg and takes a few seconds per picture. RTSP, the H2 series with its two nozzles, AMS humidity, AMS HT and the newest models (H2C, X2D, H3C, P3C) are implemented from the protocol but not tested on hardware; reports are welcome.
 - `start_print` does not start prints on printers with several nozzles (H2D, H2D Pro, H2C, X2D, H3C, P3C): the server does not send which nozzle prints which filament. Slicing for them works; start the print from Bambu Studio.

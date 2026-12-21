@@ -43,7 +43,10 @@ export const PrinterListSchema = z.record(
   PrinterSchema,
 );
 
-export type PrinterConfig = z.infer<typeof PrinterSchema>;
+export type PrinterConfig = z.infer<typeof PrinterSchema> & {
+  /** Set by the server for an address it found itself: the printer must prove who it is (identity.ts). */
+  strictTls?: boolean;
+};
 export type PrinterEntry = PrinterConfig & { name: string };
 export type PrinterList = Record<string, PrinterEntry>;
 
