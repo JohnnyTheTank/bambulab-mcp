@@ -94,7 +94,14 @@ export interface ConnectOptions {
   reports?: Record<string, RawReport | Error>;
   studio?: StudioLocation | null;
   runner?: ReturnType<typeof fakeStudioRunner>;
+  /** Slice with the real Bambu Studio (smoke test); pass its location as `studio`. */
+  realRunner?: boolean;
   gui?: ReturnType<typeof fakeGui>;
+  /** The client declares form elicitation and answers every dialog with this. */
+  elicit?: (message: string) => {
+    action: "accept" | "decline" | "cancel";
+    content?: { confirm: boolean };
+  };
 }
 
 /** `apps`: the client announces MCP Apps (the io.modelcontextprotocol/ui extension), as Claude does. */
@@ -106,19 +113,25 @@ export async function connect(t: TestEnv, opts: ConnectOptions = {}) {
     config: t.config,
     printers: printers.client,
     locateStudio: async () => (opts.studio === null ? undefined : (opts.studio ?? t.studio)),
-    runStudio: runner.runner,
+    runStudio: opts.realRunner ? undefined : runner.runner,
     guiSystem: gui.system,
   });
   const client = new Client(
     { name: "test", version: "1.0.0" },
-    opts.apps
-      ? {
-          capabilities: {
-            extensions: { "io.modelcontextprotocol/ui": { mimeTypes: ["text/html;profile=mcp-app"] } },
-          },
-        }
-      : {},
+    {
+      capabilities: {
+        ...(opts.apps
+          ? { extensions: { "io.modelcontextprotocol/ui": { mimeTypes: ["text/html;profile=mcp-app"] } } }
+          : {}),
+        ...(opts.elicit ? { elicitation: { form: {} } } : {}),
+      },
+    },
   );
+  const { elicit } = opts;
+  if (elicit)
+    client.setRequestHandler("elicitation/create", async (req) =>
+      elicit((req.params as { message: string }).message),
+    );
   const [clientSide, serverSide] = InMemoryTransport.createLinkedPair();
   await server.connect(serverSide);
   await client.connect(clientSide);

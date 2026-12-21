@@ -105,6 +105,10 @@ export interface FakeCall {
 export function fakePrinters(reports: Record<string, RawReport | Error> = {}) {
   const calls: FakeCall[] = [];
   const files: Record<string, Listing> = {};
+  /** Printers that send only part of their report. */
+  const partial = new Set<string>();
+  /** Files on the SD card with content, by "<printer>:<path>"; upload adds to it. */
+  const card = new Map<string, Uint8Array>();
   const record = (method: string, p: PrinterEntry, ...args: unknown[]) =>
     calls.push({ method, printer: p.name, args });
   const reportOf = (p: PrinterEntry) => {
@@ -117,7 +121,7 @@ export function fakePrinters(reports: Record<string, RawReport | Error> = {}) {
   const client: PrinterClient = {
     report: async (p: PrinterEntry, _o?: CallOptions) => {
       record("report", p);
-      return { report: structuredClone(reportOf(p)), partial: false };
+      return { report: structuredClone(reportOf(p)), partial: partial.has(p.name) };
     },
     setLight: async (p, on) => {
       reportOf(p);
@@ -159,14 +163,61 @@ export function fakePrinters(reports: Record<string, RawReport | Error> = {}) {
         }
       );
     },
+    fileInfo: async (p, remote) => {
+      reportOf(p);
+      const data = card.get(`${p.name}:${remote}`);
+      return data && { size: data.length, modified: "Dec 20 18:02" };
+    },
+    download: async (p, remote, local) => {
+      reportOf(p);
+      record("download", p, remote);
+      const data = card.get(`${p.name}:${remote}`);
+      if (!data) throw new Error("550 No such file");
+      await writeFile(local, data);
+    },
     upload: async (p, local, remote) => {
       record("upload", p, local, remote);
+      card.set(`${p.name}:${remote}`, new Uint8Array(await readFile(local)));
     },
     deleteFile: async (p, remote) => {
       record("deleteFile", p, remote);
     },
   };
-  return { client, calls, files };
+  return { client, calls, files, card, partial, reports };
+}
+
+/** A sliced .gcode.3mf as Bambu Studio writes it, reduced to what the server reads. */
+export function slicedFile(
+  o: {
+    model?: string;
+    nozzle?: number;
+    plates?: { index: number; filaments: { id: number; type: string; color?: string; idx?: string }[] }[];
+    total?: number;
+  } = {},
+): Uint8Array {
+  const plates = o.plates ?? [{ index: 1, filaments: [{ id: 1, type: "PETG", color: "#FF6A13" }] }];
+  const nozzle = o.nozzle ?? 0.6;
+  const model = `Bambu Lab ${o.model ?? "A1 mini"}`;
+  const total = o.total ?? Math.max(...plates.flatMap((p) => p.filaments.map((f) => f.id)));
+  return makeArchive({
+    "Metadata/project_settings.config": JSON.stringify({
+      printer_model: model,
+      printer_settings_id: `${model} ${nozzle} nozzle`,
+      nozzle_diameter: [String(nozzle)],
+      filament_settings_id: Array.from({ length: total }, (_, i) => `Filament ${i + 1}`),
+    }),
+    "Metadata/slice_info.config": `<config>${plates
+      .map(
+        (p) =>
+          `<plate><metadata key="index" value="${p.index}"/><metadata key="prediction" value="2520"/><metadata key="weight" value="11.8"/>${p.filaments
+            .map(
+              (f) =>
+                `<filament id="${f.id}" tray_info_idx="${f.idx ?? ""}" type="${f.type}" color="${f.color ?? "#FFFFFF"}" used_m="1" used_g="3"/>`,
+            )
+            .join("")}</plate>`,
+      )
+      .join("")}</config>`,
+  });
 }
 
 /** The printer list used by most tests. Access codes and serials are fake. */
@@ -348,18 +399,28 @@ export function fakeStudioRunner(opts: { fail?: number; unknownKeys?: string[] }
     }
     const [machineFile, processFile] = value("--load-settings").split(";");
     const read = async (f: string) => JSON.parse(await readFile(f!, "utf8"));
-    const [machine, process, filament] = await Promise.all([
-      read(machineFile!),
-      read(processFile!),
-      read(value("--load-filaments")),
-    ]);
-    const settings: Record<string, unknown> = { ...machine, ...process, ...filament };
+    const [machine, process, ...filaments] = await Promise.all(
+      [machineFile!, processFile!, ...value("--load-filaments").split(";")].map(read),
+    );
+    const settings: Record<string, unknown> = { ...machine, ...process, ...filaments[0] };
+    for (const key of ["filament_settings_id", "filament_colour", "nozzle_temperature"])
+      if (filaments.some((f) => key in f)) settings[key] = filaments.flatMap((f) => f[key] ?? "");
+    // Every input file prints with the filament named for it; all of them with the first by default.
+    const ids = args.includes("--load-filament-ids")
+      ? [...new Set(value("--load-filament-ids").split(",").map(Number))].sort()
+      : [1];
+    const filamentTags = ids
+      .map((id) => {
+        const f = filaments[id - 1]!;
+        return `<filament id="${id}" tray_info_idx="${f.filament_id ?? "GFG02"}" type="${f.filament_type?.[0] ?? "PETG"}" color="${f.filament_colour[0]}" used_m="7.38" used_g="22.18" />`;
+      })
+      .join("");
     for (const key of opts.unknownKeys ?? []) delete settings[key];
     const archive = makeArchive({
       "Metadata/project_settings.config": JSON.stringify(settings),
       "Metadata/model_settings.config":
         '<?xml version="1.0"?>\n<config>\n  <plate>\n    <metadata key="plater_id" value="1"/>\n    <metadata key="plater_name" value=""/>\n  </plate>\n</config>\n',
-      "Metadata/slice_info.config": `<?xml version="1.0"?>\n<config>\n  <header>\n    <header_item key="X-BBL-Client-Version" value="02.09.02.65"/>\n  </header>\n  <plate>\n    <metadata key="index" value="1"/>\n    <metadata key="prediction" value="4867"/>\n    <metadata key="weight" value="22.18"/>\n    <metadata key="support_used" value="false"/>\n    <object identify_id="8" name="cube" skipped="false" />\n    <filament id="1" tray_info_idx="GFG02" type="PETG" color="#00AE42" used_m="7.38" used_g="22.18" />\n    <warning msg="not_support_traditional_timelapse" level="2" />\n  </plate>\n</config>\n`,
+      "Metadata/slice_info.config": `<?xml version="1.0"?>\n<config>\n  <header>\n    <header_item key="X-BBL-Client-Version" value="02.09.02.65"/>\n  </header>\n  <plate>\n    <metadata key="index" value="1"/>\n    <metadata key="prediction" value="4867"/>\n    <metadata key="weight" value="22.18"/>\n    <metadata key="support_used" value="false"/>\n    <object identify_id="8" name="cube" skipped="false" />\n    ${filamentTags}\n    <warning msg="not_support_traditional_timelapse" level="2" />\n  </plate>\n</config>\n`,
       "Metadata/plate_1.png": PNG,
       "Metadata/plate_1.gcode": "; gcode\nG28\n",
     });

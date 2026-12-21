@@ -22,7 +22,10 @@ In scope:
   resource, the dashboard or the server's log.
 - The switches: a tool that pauses, stops, changes speed or fans, deletes, uploads or starts a
   print while `BAMBU_ALLOW_CONTROL` or `BAMBU_ALLOW_PRINT` is off, or an irreversible action
-  (stop, delete, start) without `confirm: true`.
+  (stop, delete, start) without `confirm: true` or an accepted dialog; with `BAMBU_REQUIRE_DIALOG`,
+  any of them without the dialog.
+- `start_print` starting a file that was sliced for another printer model or nozzle.
+- Learnings: text in `learnings.json` that makes the server do more than show it.
 - Starting programs: command injection into Bambu Studio, ffmpeg or the `open` command through
   tool arguments, file names or printer list values.
 - Files: writes outside the folder of the model being sliced or the output path the tool was

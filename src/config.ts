@@ -20,6 +20,10 @@ export interface Config {
   allowControl: boolean;
   /** BAMBU_ALLOW_PRINT: uploading files to the SD card and starting prints. */
   allowPrint: boolean;
+  /** BAMBU_REQUIRE_DIALOG: stop, delete and start only after the client's own confirmation dialog. */
+  requireDialog: boolean;
+  /** Learnings about slicing and the printers (src/learnings.ts). */
+  learningsFile: string;
   /** Limit for one MQTT exchange (status, light, commands) in ms. */
   mqttTimeoutMs: number;
   /** Limit for one Bambu Studio slicing run in ms. */
@@ -101,6 +105,10 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env, home = os.homed
     ffmpegPath: env.BAMBU_FFMPEG_PATH?.trim() ? expandHome(env.BAMBU_FFMPEG_PATH.trim(), home) : undefined,
     allowControl: flag(env.BAMBU_ALLOW_CONTROL),
     allowPrint: flag(env.BAMBU_ALLOW_PRINT),
+    requireDialog: flag(env.BAMBU_REQUIRE_DIALOG),
+    learningsFile: env.BAMBU_LEARNINGS_FILE?.trim()
+      ? resolve(expandHome(env.BAMBU_LEARNINGS_FILE.trim(), home))
+      : join(home, ".config", "bambulab-mcp-v2", "learnings.json"),
     mqttTimeoutMs: positiveInt("BAMBU_MQTT_TIMEOUT_MS", env.BAMBU_MQTT_TIMEOUT_MS, 10_000),
     sliceTimeoutMs: positiveInt("BAMBU_SLICE_TIMEOUT_MS", env.BAMBU_SLICE_TIMEOUT_MS, 900_000),
   };

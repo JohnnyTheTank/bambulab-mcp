@@ -17,6 +17,7 @@ import path from "node:path";
 import { Client, InMemoryTransport } from "@modelcontextprotocol/client";
 import { build } from "esbuild";
 import { loadConfig } from "../src/config.js";
+import type { RawReport } from "../src/printer/status.js";
 import { createServer } from "../src/server.js";
 import { fakePrinters, IDLE_REPORT, PRINTERS, PRINTING_REPORT } from "../test/fakes.js";
 import { buildDashboardHtml } from "./build-dashboard.js";
@@ -60,14 +61,63 @@ ul { color: #888; font: 11px ui-monospace, monospace; padding-left: 16px; }
 <iframe id="frame" sandbox="allow-scripts allow-same-origin"></iframe><ul id="log"></ul>
 <script type="module">${script}</script>`;
 
+/** A paused P2S: an AMS with sensors, and an error whose text comes from the installed Bambu Studio. */
+const PAUSED_REPORT: RawReport = {
+  ...PRINTING_REPORT,
+  gcode_state: "PAUSE",
+  subtask_name: "raspberry-pi-case",
+  mc_percent: 71,
+  layer_num: 118,
+  total_layer_num: 166,
+  mc_remaining_time: 54,
+  nozzle_temper: 218,
+  nozzle_target_temper: 220,
+  hms: [{ attr: 0x07002000, code: 0x00020001 }],
+  ams: {
+    tray_now: "0",
+    ams: [
+      {
+        id: "0",
+        humidity: "4",
+        humidity_raw: "24",
+        temp: "27.4",
+        tray: [
+          ["PLA", "PLA Basic", "0A2CA5FF", 0],
+          ["PLA", "PLA Matte", "F55A74FF", 62],
+          ["PETG", "PETG HF", "FFFFFFFF", 88],
+          ["PLA-S", "Support for PLA", "C0DF16FF", 40],
+        ].map(([type, name, color, remain], i) => ({
+          id: String(i),
+          tray_type: String(type),
+          tray_sub_brands: String(name),
+          tray_color: String(color),
+          tag_uid: "A1B2C3D4E5F60708",
+          remain: Number(remain),
+        })),
+      },
+    ],
+  },
+};
+
 let config = loadConfig();
 let printers = undefined as ReturnType<typeof fakePrinters>["client"] | undefined;
 if (!real) {
   const dir = await mkdtemp(path.join(os.tmpdir(), "bambulab-preview-"));
   const file = path.join(dir, "printers.json");
-  await writeFile(file, JSON.stringify(PRINTERS));
+  await writeFile(
+    file,
+    JSON.stringify({
+      ...PRINTERS,
+      p2s: { ...PRINTERS.x1c, model: "P2S", serial: "22E-FAKE" },
+      x1c: undefined,
+    }),
+  );
   config = loadConfig({ BAMBU_PRINTERS_FILE: file });
-  printers = fakePrinters({ a1: PRINTING_REPORT, a1mini: IDLE_REPORT }).client;
+  printers = fakePrinters({
+    a1: PRINTING_REPORT,
+    a1mini: { ...IDLE_REPORT, hms: [] },
+    p2s: PAUSED_REPORT,
+  }).client;
 }
 const server = createServer({ config, printers });
 const client = new Client(

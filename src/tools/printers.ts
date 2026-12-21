@@ -23,7 +23,7 @@ export type PrinterState =
 
 /** Status of the named printers (all when none is named), side by side; a printer that fails has `error`. */
 export async function collectStatus(
-  env: Pick<ToolEnv, "config" | "printers">,
+  env: Pick<ToolEnv, "config" | "printers" | "errorText">,
   printer: string | undefined,
   opts: { full?: boolean; signal?: AbortSignal } = {},
 ): Promise<PrinterState[]> {
@@ -42,7 +42,9 @@ export async function collectStatus(
       };
       try {
         const { report, partial } = await env.printers.report(p, { signal: opts.signal });
-        return opts.full ? { ...head, raw: report } : { ...head, status: summarizeReport(report, partial) };
+        if (opts.full) return { ...head, raw: report };
+        const explain = await env.errorText(p, report);
+        return { ...head, status: summarizeReport(report, partial, new Date(), explain) };
       } catch (e) {
         if ((e as Error)?.name === "AbortError") throw e;
         return { ...head, error: explainPrinterError(p.name, p, env.config.printersFile, e) };
@@ -64,7 +66,22 @@ export function statusText(states: PrinterState[]): string {
             `${f.active ? "▶ " : ""}${f.slot} ${[f.type, f.name, f.color].filter(Boolean).join(" ")}${f.remaining_percent !== undefined ? ` ${f.remaining_percent} %` : ""}`,
         )
         .join("; ");
-      return filaments ? `${line}\n  filament: ${filaments}` : line;
+      const units = s.status.ams
+        ?.map((u) =>
+          [
+            u.unit,
+            u.humidity_percent !== undefined
+              ? `${u.humidity_percent} % humidity`
+              : u.humidity_level !== undefined && `dryness ${u.humidity_level} of 5 (5 is dry)`,
+            u.temp_c !== undefined && `${u.temp_c} °C`,
+          ]
+            .filter(Boolean)
+            .join(", "),
+        )
+        .join("; ");
+      return [line, filaments && `  filament: ${filaments}`, units && `  AMS: ${units}`]
+        .filter(Boolean)
+        .join("\n");
     })
     .join("\n");
 }
@@ -83,7 +100,7 @@ export function registerPrinterTools(env: ToolEnv, known: string[]) {
     "printer_status",
     {
       title: "Printer status",
-      description: `Bambu Lab: live status of one printer or, without "printer", of all of them: state, job, stage, progress, layer, remaining time and finish time, nozzle/bed/chamber temperatures, nozzle, fans, loaded filaments (AMS slots with colour and remaining amount) and errors (HMS codes). In clients with MCP Apps the result opens the printer dashboard. Printers: ${fleet}.`,
+      description: `Bambu Lab: live status of one printer or, without "printer", of all of them: state, job, stage, progress, layer, remaining time and finish time, nozzle/bed/chamber temperatures, nozzle, fans, loaded filaments (AMS slots with colour and remaining amount), humidity and temperature of an AMS with sensors, and errors (HMS codes with their meaning when Bambu Studio is installed). In clients with MCP Apps the result opens the printer dashboard. Printers: ${fleet}.`,
       inputSchema: z.object({
         printer: printerArg(known).optional().describe("Which printer. Leave out for all printers."),
         full: z

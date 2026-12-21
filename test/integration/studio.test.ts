@@ -1,4 +1,4 @@
-import { writeFile } from "node:fs/promises";
+import { readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { readEntryText } from "../../src/studio/archive.js";
@@ -115,6 +115,61 @@ describe("slice_model", () => {
     expect(noNozzle.text).toMatch(/no "nozzle_mm"/);
   });
 
+  it("never replaces a file unless asked to", async () => {
+    c = await connect(t);
+    const again = () => c.call("slice_model", { printer: "a1", file: model });
+    expect((await again()).data!.output).toBe(path.join(t.dir, "cube-a1.gcode.3mf"));
+    expect((await again()).data!.output).toBe(path.join(t.dir, "cube-a1-2.gcode.3mf"));
+    const output = path.join(t.dir, "mine.gcode.3mf");
+    await writeFile(output, "mine");
+    const refused = await c.call("slice_model", { printer: "a1", file: model, output });
+    expect(refused.text).toMatch(/exists already.*overwrite: true/);
+    expect(c.runner.runs).toHaveLength(2);
+    expect(await readFile(output, "utf8")).toBe("mine");
+    const r = await c.call("slice_model", { printer: "a1", file: model, output, overwrite: true });
+    expect(r.data!.output).toBe(output);
+    expect((await readFile(output)).length).toBeGreaterThan(100);
+  });
+
+  it("slices several models with several filaments", async () => {
+    c = await connect(t);
+    const lid = path.join(t.dir, "lid.stl");
+    await writeFile(lid, "solid lid\nendsolid\n");
+    const args = { printer: "a1", file: model, filaments: ["PLA Basic", "PETG HF"] };
+    const r = await c.call("slice_model", {
+      ...args,
+      more_files: [{ file: lid, filament: 2 }],
+      settings: { nozzle_temperature: [221, 243], wall_loops: 4 },
+    });
+    expect(r.isError).toBe(false);
+    expect(r.data!.filaments).toEqual(["Bambu PLA Basic @BBL A1", "Bambu PETG HF @BBL A1"]);
+    expect(r.text).toMatch(/Plate 1: .*filament 1 PLA #\w+ 22.18 g, filament 2 PETG/);
+    const run = c.runner.runs[0]!;
+    expect(run[run.indexOf("--load-filament-ids") + 1]).toBe("1,2");
+    expect(run.slice(-2)).toEqual([model, lid]);
+    const used = await settingsOf(r.data!.output as string);
+    expect(used.different_settings_to_system).toEqual([
+      "wall_loops",
+      "nozzle_temperature",
+      "nozzle_temperature",
+      "",
+    ]);
+    expect(used.inherits_group).toHaveLength(4);
+
+    expect(r.data!.changed_settings).toEqual({ nozzle_temperature: "221, 243", wall_loops: "4" });
+    expect(r.text).not.toMatch(/asked for/);
+    const one = await c.call("slice_model", { ...args, settings: { nozzle_temperature: 255 } });
+    expect(one.text).toMatch(/needs one value per filament: a list of 2/);
+    const list = await c.call("slice_model", { ...args, settings: { wall_loops: [3, 4] } });
+    expect(list.text).toMatch(/not a filament setting/);
+
+    expect((await c.call("slice_model", args)).text).toMatch(/Filament 2 is not used by the model/);
+    const missing = await c.call("slice_model", { ...args, more_files: [{ file: lid, filament: 3 }] });
+    expect(missing.text).toMatch(/lid\.stl asks for filament 3, but only 2 are given/);
+    expect((await c.call("slice_model", { ...args, filament: "PLA" })).text).toMatch(/either/);
+    expect((await c.call("slice_model", { ...args, assemble: true })).text).toMatch(/more_files/);
+  });
+
   it("explains bad input and failed slices", async () => {
     c = await connect(t, { runner: fakeStudioRunner({ fail: -50 }) });
     expect((await c.call("slice_model", { printer: "a1", file: "cube.stl" })).text).toMatch(/absolute path/);
@@ -172,7 +227,7 @@ describe("list_presets, inspect_3mf, open_in_bambu_studio", () => {
       /Presets: Bambu Lab A1 0.4 nozzle · 0.20mm Standard @BBL A1 · Bambu PETG HF @BBL A1 · Textured PEI Plate/,
     );
     expect(r.text).toMatch(/Changed from the presets: wall_loops/);
-    expect(r.text).toMatch(/Plate 1, 1 h 21 min, 22.18 g, filament: PETG #00AE42 22.18 g, objects: cube/);
+    expect(r.text).toMatch(/Plate 1, 1 h 21 min, 22.18 g, filament: PETG #000000 22.18 g, objects: cube/);
     expect(r.data!.slicer_version).toBe("02.09.02.65");
     const withPreview = await c.call("inspect_3mf", { file, include_preview: true });
     expect(withPreview.images).toHaveLength(1);

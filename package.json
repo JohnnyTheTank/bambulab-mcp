@@ -1,6 +1,6 @@
 {
   "name": "bambulab-mcp-v2",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "MCP server for Bambu Lab 3D printers on your LAN and Bambu Studio: live status, camera, SD card, chamber light, slicing and 3MF inspection, with print control behind an explicit opt-in",
   "type": "module",
   "license": "MIT",

@@ -114,6 +114,50 @@ export async function listFiles(printer: PrinterConfig, folder: string | undefin
   }
 }
 
+export interface RemoteFile {
+  /** Bytes. */
+  size: number;
+  /** As the printer writes it, e.g. "Dec 20 18:02". */
+  modified: string;
+}
+
+/** Size and date of a file on the SD card, or undefined when there is none by that name. */
+export async function fileInfo(
+  printer: PrinterConfig,
+  remotePath: string,
+  timeoutMs: number,
+): Promise<RemoteFile | undefined> {
+  const client = await connect(printer, timeoutMs);
+  try {
+    const at = remotePath.lastIndexOf("/");
+    const name = remotePath.slice(at + 1).toLowerCase();
+    // The folder is listed instead of asked for the size: the card's file system ignores case.
+    const entries = await client.list(remotePath.slice(0, at) || "/").catch((e: { code?: number }) => {
+      if (e.code === 550) return [];
+      throw e;
+    });
+    const entry = entries.find((e) => !e.isDirectory && e.name.toLowerCase() === name);
+    return entry && { size: entry.size, modified: entry.rawModifiedAt };
+  } finally {
+    client.close();
+  }
+}
+
+/** Copies a file from the SD card to a local path. */
+export async function downloadFile(
+  printer: PrinterConfig,
+  remotePath: string,
+  localPath: string,
+  timeoutMs: number,
+) {
+  const client = await connect(printer, timeoutMs);
+  try {
+    await client.downloadTo(localPath, remotePath);
+  } finally {
+    client.close();
+  }
+}
+
 /** Uploads a local file to the SD card; returns the bytes written. */
 export async function uploadFile(
   printer: PrinterConfig,

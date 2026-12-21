@@ -1,5 +1,32 @@
 # Changelog — bambulab-mcp-v2
 
+## 1.1.0 — 2026-12-21
+
+### Safer printing
+
+- `start_print` reads the file on the SD card before it starts it. A file for another printer model or nozzle is refused, and so is one whose materials are not loaded (`accept_filament_mismatch` accepts another material, nothing accepts another printer). Before, any file was started, from the active or the first slot.
+- An approval holds only for what was shown: if the job, the file or the spools changed meanwhile, the user is asked again.
+- Every filament gets the AMS slot with the same material and the closest colour. Without `confirm` the call says what would be printed, for how long and from which slots.
+- Stopping, deleting and starting ask with the client's own dialog when it has one and `confirm` is missing. `BAMBU_REQUIRE_DIALOG=true` accepts only the dialog.
+- `upload_file` refuses files for another printer, never replaces the file being printed, replaces others only with `overwrite: true`, and checks the size after the upload.
+- `start_print` is refused on printers with several nozzles (H2D, H2D Pro, H2C, X2D, H3C, P3C) and announced as a destructive tool to the client.
+
+### Slicing
+
+- Several filaments: `filaments`, `file_filament`, `more_files` and `assemble` in `slice_model`; a 3MF keeps its own assignment and colours. Supports in another material through `settings`.
+- `slice_model` no longer replaces files: the default name gets a number, a given `output` needs `overwrite: true`.
+- The sliced file carries the colour of the loaded spool instead of always green.
+- Learnings: `record_learning`, `list_learnings`, `forget_learning`; `list_presets` shows the ones for a printer.
+
+### Status
+
+- Error codes with their meaning, from the files Bambu Studio brings along.
+- Humidity and temperature of an AMS with sensors, slots of an AMS HT, both nozzles of an H2D, in the status and the dashboard.
+
+### Project
+
+- Smoke test with the real Bambu Studio, on every pull request on Linux.
+
 ## 1.0.0 — 2026-12-21
 
 First release under the new name, on npm as `bambulab-mcp-v2` and in the MCP Registry as `io.github.JohnnyTheTank/bambulab-mcp-v2`. It replaces `bambu-status-mcp` (a single `server.js`): TypeScript, MCP SDK v2, tests through a real MCP client.

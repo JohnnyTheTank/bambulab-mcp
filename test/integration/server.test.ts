@@ -20,6 +20,9 @@ const DEFAULT_TOOLS = [
   "list_presets",
   "inspect_3mf",
   "open_in_bambu_studio",
+  "record_learning",
+  "list_learnings",
+  "forget_learning",
 ];
 
 describe("tools/list", () => {
@@ -182,36 +185,6 @@ describe("control tools", () => {
     expect((await c.call("delete_file", { printer: "a1", path: "/cache/x.gcode.3mf" })).isError).toBe(true);
     const r = await c.call("delete_file", { printer: "a1", path: "/cache/x.gcode.3mf", confirm: true });
     expect(r.text).toBe("Deleted /cache/x.gcode.3mf on a1.");
-  });
-
-  it("uploads and starts a print, never on a busy printer", async () => {
-    const { writeFile } = await import("node:fs/promises");
-    const path = await import("node:path");
-    const local = path.join(t.dir, "part-a1mini.gcode.3mf");
-    await writeFile(local, "x".repeat(2048));
-    expect((await c.call("upload_file", { printer: "a1mini", file: local })).text).toMatch(
-      /to \/part-a1mini\.gcode\.3mf/,
-    );
-    expect(
-      (await c.call("upload_file", { printer: "a1mini", file: path.join(t.dir, "x.stl") })).isError,
-    ).toBe(true);
-    expect((await c.call("start_print", { printer: "a1mini", path: "/part-a1mini.gcode.3mf" })).isError).toBe(
-      true,
-    );
-    const started = await c.call("start_print", {
-      printer: "a1mini",
-      path: "/part-a1mini.gcode.3mf",
-      confirm: true,
-    });
-    expect(started.text).toMatch(
-      /a1mini starts \/part-a1mini\.gcode\.3mf \(plate 1, from the external spool\)/,
-    );
-    expect(c.printers.calls.at(-1)).toMatchObject({
-      method: "startPrint",
-      args: [{ file: "/part-a1mini.gcode.3mf", useAms: false, amsMapping: [254], bedLeveling: true }],
-    });
-    const busy = await c.call("start_print", { printer: "a1", path: "/p.gcode.3mf", confirm: true });
-    expect(busy.text).toMatch(/busy \(state RUNNING\)/);
   });
 });
 

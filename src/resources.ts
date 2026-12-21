@@ -62,7 +62,11 @@ export function registerResources(env: ToolEnv) {
       try {
         const name = one(vars.name);
         const { printer, value } = await onPrinter(env, name, (p) => env.printers.report(p));
-        return json(uri, { ...publicPrinter(printer), status: summarizeReport(value.report, value.partial) });
+        const explain = await env.errorText(printer, value.report);
+        return json(uri, {
+          ...publicPrinter(printer),
+          status: summarizeReport(value.report, value.partial, new Date(), explain),
+        });
       } catch (e) {
         throw asProtocolError(e);
       }

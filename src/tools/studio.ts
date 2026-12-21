@@ -2,26 +2,19 @@
 import { Buffer } from "node:buffer";
 import * as z from "zod/v4";
 import { UserError } from "../errors.js";
-import { type SlicingFacts, slicingFacts } from "../printer/status.js";
+import { learningsFor } from "../learnings.js";
+import { type LoadedSpool, loadedSpools, type SlicingFacts, slicingFacts } from "../printer/status.js";
 import { getPrinter, PLATES, studioModel } from "../printers.js";
 import { OPENABLE, openInBambuStudio } from "../studio/gui.js";
 import { describeInspection, inspect3mf } from "../studio/inspect.js";
 import { listPresets } from "../studio/presets.js";
-import { MODEL_EXTENSIONS, slice } from "../studio/slicer.js";
-import {
-  type Image,
-  localPath,
-  printerArg,
-  READ,
-  result,
-  safe,
-  type ToolEnv,
-  WRITE,
-  WRITE_IDEMPOTENT,
-} from "./util.js";
+import { MAX_FILAMENTS, MODEL_EXTENSIONS, slice } from "../studio/slicer.js";
+import { type Image, localPath, printerArg, READ, result, safe, type ToolEnv, WRITE } from "./util.js";
 
 /** Short wait for the printer before slicing: its nozzle and loaded spool are nice to have, not needed. */
 const PROBE_TIMEOUT_MS = 5000;
+
+const settingValue = z.union([z.string().max(500), z.number(), z.boolean()]);
 
 export function registerStudioTools(env: ToolEnv, known: string[]) {
   const { server, config } = env;
@@ -36,11 +29,12 @@ export function registerStudioTools(env: ToolEnv, known: string[]) {
     }
     const notes: string[] = [];
     let facts: SlicingFacts = {};
+    let spools: LoadedSpool[] = [];
     if (nozzleOverride === undefined) {
       try {
-        facts = slicingFacts(
-          (await env.printers.report(printer, { timeoutMs: PROBE_TIMEOUT_MS, signal })).report,
-        );
+        const { report } = await env.printers.report(printer, { timeoutMs: PROBE_TIMEOUT_MS, signal });
+        facts = slicingFacts(report);
+        spools = loadedSpools(report);
       } catch (e) {
         if ((e as Error)?.name === "AbortError") throw e;
         notes.push(
@@ -48,6 +42,10 @@ export function registerStudioTools(env: ToolEnv, known: string[]) {
         );
       }
     }
+    if (facts.mixedNozzles)
+      notes.push(
+        `The hotends hold different nozzles (${facts.mixedNozzles.join(" and ")} mm). Sliced for ${facts.nozzle} mm on both; for a mix use Bambu Studio's window.`,
+      );
     if (facts.nozzle && printer.nozzle_mm && facts.nozzle !== printer.nozzle_mm) {
       notes.push(
         `The printer reports a ${facts.nozzle} mm nozzle, the printer list says ${printer.nozzle_mm} mm. Using ${facts.nozzle} mm.`,
@@ -59,15 +57,14 @@ export function registerStudioTools(env: ToolEnv, known: string[]) {
         `${name} did not answer and has no "nozzle_mm" in ${config.printersFile}, so its nozzle is unknown.`,
       );
     }
-    return { printer, model: studioModel(printer.model), nozzle, facts, notes };
+    return { printer, model: studioModel(printer.model), nozzle, facts, spools, notes };
   }
 
   server.registerTool(
     "slice_model",
     {
       title: "Slice a model",
-      description:
-        "Bambu Studio: slices a model (STL, 3MF, STEP or OBJ) for one printer with Bambu Studio's command line and writes a .gcode.3mf (by default next to the model). It slices for the nozzle the printer reports and, unless told otherwise, for its loaded filament, its plate and the standard process of that nozzle; `settings` changes single process or filament settings, each checked against the result. The file keeps its settings when opened in Bambu Studio's window. Returns the presets used, print time and filament. Nothing is sent to the printer. list_presets shows what `process` and `filament` accept.",
+      description: `Bambu Studio: slices a model (STL, 3MF, STEP or OBJ) for one printer with Bambu Studio's command line and writes a .gcode.3mf (by default next to the model). It slices for the nozzle the printer reports and, unless told otherwise, for its loaded filament, its plate and the standard process of that nozzle; \`settings\` changes single process or filament settings, each checked against the result. Several filaments: \`filaments\` lists them; a 3MF keeps its own assignment of objects and colours to filament 1, 2, …, \`more_files\` adds STL, STEP or OBJ models with their own filament to the plate, and \`assemble\` joins them into one multi-colour object. An existing file is not replaced: the default name gets a number. The file keeps its settings when opened in Bambu Studio's window. Returns the presets used, print time and filament. Nothing is sent to the printer. list_presets shows what \`process\` and \`filament\` accept.`,
       inputSchema: z.object({
         printer: printerArg(known).describe("Which printer to slice for."),
         file: localPath(`model (${MODEL_EXTENSIONS.join(", ")})`),
@@ -85,6 +82,43 @@ export function registerStudioTools(env: ToolEnv, known: string[]) {
           .describe(
             'Filament preset, product or material, e.g. "Bambu PETG HF" or "PETG". Default: the filament loaded in the printer.',
           ),
+        filaments: z
+          .array(z.string().min(1).max(200))
+          .min(1)
+          .max(MAX_FILAMENTS)
+          .optional()
+          .describe(
+            'Several filaments instead of `filament`: filament 1, 2, … of the print, e.g. ["Bambu PETG HF", "Support for PLA/PETG"]. For supports in another material set support_filament or support_interface_filament to the number in `settings`.',
+          ),
+        file_filament: z
+          .number()
+          .int()
+          .min(1)
+          .max(MAX_FILAMENTS)
+          .optional()
+          .describe("Which filament prints `file`. Default 1; a 3MF keeps its own assignment."),
+        more_files: z
+          .array(
+            z.object({
+              file: localPath("model (.stl, .step, .stp, .obj)"),
+              filament: z
+                .number()
+                .int()
+                .min(1)
+                .max(MAX_FILAMENTS)
+                .optional()
+                .describe("Its filament. Default 1."),
+            }),
+          )
+          .max(50)
+          .optional()
+          .describe("Further models for the same plate, e.g. the lid of a box in another colour."),
+        assemble: z
+          .boolean()
+          .optional()
+          .describe(
+            "Join `file` and `more_files` into one object, each part where it was modelled, e.g. a sign and its raised letters. Default false: arranged side by side.",
+          ),
         plate: z
           .enum(PLATES)
           .optional()
@@ -92,11 +126,14 @@ export function registerStudioTools(env: ToolEnv, known: string[]) {
             "Build plate. Default: the printer's plate from the printer list, else the model's default.",
           ),
         settings: z
-          .record(z.string().max(100), z.union([z.string().max(500), z.number(), z.boolean()]))
+          .record(
+            z.string().max(100),
+            z.union([settingValue, z.array(settingValue).min(1).max(MAX_FILAMENTS)]),
+          )
           .refine((r) => Object.keys(r).length <= 100, "at most 100 settings")
           .optional()
           .describe(
-            'Process or filament settings to change, by Bambu Studio key, e.g. {"sparse_infill_density": "25%", "enable_support": true, "wall_loops": 3, "brim_type": "outer_only", "nozzle_temperature": 215}.',
+            'Process or filament settings to change, by Bambu Studio key, e.g. {"sparse_infill_density": "25%", "enable_support": true, "wall_loops": 3, "brim_type": "outer_only", "nozzle_temperature": 215}. With several filaments a filament setting takes a list with one value per filament, e.g. "nozzle_temperature": [220, 245].',
           ),
         auto_orient: z
           .boolean()
@@ -107,11 +144,15 @@ export function registerStudioTools(env: ToolEnv, known: string[]) {
           .max(4096)
           .optional()
           .describe("Where to write the result; has to end in .gcode.3mf. Default: next to the model."),
+        overwrite: z.boolean().optional().describe("Replace an existing output file. Default false."),
       }),
-      annotations: WRITE_IDEMPOTENT,
+      annotations: WRITE,
     },
     safe(async (args, ctx) => {
       const signal = ctx.mcpReq.signal;
+      if (args.filament && args.filaments) throw new UserError("Pass either `filament` or `filaments`.");
+      if (args.assemble && !args.more_files?.length)
+        throw new UserError("`assemble` joins `file` with `more_files`; name those.");
       const [location, presets, machine] = await Promise.all([
         env.studio(),
         env.presets(),
@@ -126,30 +167,55 @@ export function registerStudioTools(env: ToolEnv, known: string[]) {
           loadedFilamentId: machine.facts.loadedFilamentId,
           file: args.file,
           process: args.process,
-          filament: args.filament,
+          filaments: args.filaments ?? (args.filament ? [args.filament] : undefined),
+          fileFilament: args.file_filament ?? (args.more_files?.length ? 1 : undefined),
+          moreFiles: args.more_files,
+          assemble: args.assemble,
+          spools: machine.spools,
           plate: args.plate ?? machine.printer.plate,
           settings: args.settings,
           autoOrient: args.auto_orient,
           output: args.output,
+          overwrite: args.overwrite,
         },
         { bin: location.bin, presets, timeoutMs: config.sliceTimeoutMs, run: env.runStudio, signal },
       );
       const notes = [...machine.notes, ...(summary.notes ?? [])];
-      if (!args.filament && summary.filament_source === "the printer preset's default") {
+      if (!args.filament && !args.filaments && summary.filament_source === "the printer preset's default") {
         notes.push(
           "The printer did not say which spool it would print with, so the preset's default filament was used; name `filament` to choose (printer_status lists the loaded spools).",
         );
       }
       const lines = [
         `Sliced for ${args.printer}: ${summary.output}`,
-        `Presets: ${summary.printer} · ${summary.process} · ${summary.filament} (${summary.filament_source}) · ${summary.plate}.`,
+        `Presets: ${summary.printer} · ${summary.process} · ${summary.filaments ? summary.filaments.map((f, i) => `${i + 1}: ${f}`).join(", ") : `${summary.filament} (${summary.filament_source})`} · ${summary.plate}.`,
       ];
-      const facts = [
-        summary.print_time && `print time ${summary.print_time}`,
-        summary.filament_g && `${summary.filament_g} g`,
-        summary.filament_m && `${summary.filament_m} m`,
-      ].filter(Boolean);
-      if (facts.length) lines.push(`${facts.join(", ")}.`);
+      const plates = (await inspect3mf(summary.output)).plates.filter((p) => p.print_seconds !== undefined);
+      const several = plates.length > 1 || plates.some((p) => p.filaments.length > 1);
+      if (several) {
+        for (const p of plates)
+          lines.push(
+            `Plate ${p.index}: ${[p.print_time, p.weight_g && `${p.weight_g} g`].filter(Boolean).join(", ")}; ${p.filaments
+              .map(
+                (f) => `filament ${f.id} ${[f.type, f.color].filter(Boolean).join(" ")} ${f.used_g ?? 0} g`,
+              )
+              .join(", ")} (with the waste of filament changes).`,
+          );
+      } else {
+        const facts = [
+          summary.print_time && `print time ${summary.print_time}`,
+          summary.filament_g && `${summary.filament_g} g`,
+          summary.filament_m && `${summary.filament_m} m`,
+        ].filter(Boolean);
+        if (facts.length) lines.push(`${facts.join(", ")}.`);
+      }
+      const unused = (summary.filaments ?? [])
+        .map((_, i) => i + 1)
+        .filter((id) => !plates.some((p) => p.filaments.some((f) => f.id === id)));
+      if (unused.length)
+        notes.push(
+          `Filament ${unused.join(", ")} is not used by the model. \`file_filament\`, \`more_files\` or settings such as support_interface_filament assign it.`,
+        );
       if (summary.changed_settings)
         lines.push(
           `Changed: ${Object.entries(summary.changed_settings)
@@ -163,7 +229,11 @@ export function registerStudioTools(env: ToolEnv, known: string[]) {
           ? "Next: open_in_bambu_studio for the user to check it, or upload_file and start_print once the user agreed."
           : "Next: open_in_bambu_studio, where the user checks it and sends it to the printer.",
       );
-      return result(lines.join("\n"), { ...summary, ...(notes.length ? { notes } : {}) });
+      return result(lines.join("\n"), {
+        ...summary,
+        ...(several ? { plates } : {}),
+        ...(notes.length ? { notes } : {}),
+      });
     }),
   );
 
@@ -172,7 +242,7 @@ export function registerStudioTools(env: ToolEnv, known: string[]) {
     {
       title: "List slicing presets",
       description:
-        "Bambu Studio: the process presets (layer heights) and filament presets that fit a printer and its nozzle, Bambu Studio's own and the user's saved ones ([user]). Use it to pick `process` and `filament` for slice_model.",
+        "Bambu Studio: the process presets (layer heights) and filament presets that fit a printer and its nozzle, Bambu Studio's own and the user's saved ones ([user]), and the learnings recorded for the printer. Use it to pick `process` and `filament` for slice_model.",
       inputSchema: z.object({
         printer: printerArg(known),
         filter: z
@@ -200,6 +270,8 @@ export function registerStudioTools(env: ToolEnv, known: string[]) {
         `Process (${listing.processes.length}): ${listing.processes.map((p) => `${p.name}${p.user ? " [user]" : ""}${p.name === listing.default_process ? " (default)" : ""}`).join("; ") || "none"}`,
         `Filament (${listing.filaments.length}): ${listing.filaments.map((f) => `${f.family}${f.type ? ` (${f.type})` : ""}${f.user ? " [user]" : ""}`).join("; ") || "none"}`,
       ];
+      const learnings = await learningsFor(env.config, printer);
+      if (learnings) lines.push(learnings);
       return result(lines.join("\n"), { ...listing });
     }),
   );
