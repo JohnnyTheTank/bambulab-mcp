@@ -1,8 +1,8 @@
 # Publishes every GitHub release to npm and then to the MCP Registry, and attaches the MCPB bundle
-# (bambulab-mcp-X.Y.Z.mcpb, one-click install in Claude Desktop) to the release.
+# (bambulab-mcp-v2-X.Y.Z.mcpb, one-click install in Claude Desktop) to the release.
 # No stored tokens: npm Trusted Publishing and the MCP Registry both accept GitHub's OIDC identity.
 # One-time setup on npmjs.com: package settings → Trusted Publisher → GitHub Actions with
-# repository JohnnyTheTank/bambulab-mcp, workflow release.yml, environment release.
+# repository JohnnyTheTank/bambulab-mcp-v2, workflow release.yml, environment release.
 name: Release
 
 on:
@@ -23,8 +23,8 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  PACKAGE: bambulab-mcp
-  SERVER_NAME: io.github.JohnnyTheTank/bambulab-mcp
+  PACKAGE: bambulab-mcp-v2
+  SERVER_NAME: io.github.JohnnyTheTank/bambulab-mcp-v2
   DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run }}
   MCP_PUBLISHER_VERSION: 1.8.21
   MCP_PUBLISHER_SHA256: ca2e5b24e8fc2718be4bb58ab086b39b7d60c79840c24b2057bc3f36d6ab2a59

@@ -263,7 +263,7 @@ export async function slice(job: SliceJob, deps: SliceDeps): Promise<SliceSummar
   if (!/\.gcode\.3mf$/i.test(output)) throw new UserError('The output file has to end in ".gcode.3mf".');
   await mkdir(path.dirname(output), { recursive: true });
 
-  const work = await mkdtemp(path.join(os.tmpdir(), "bambulab-mcp-slice-"));
+  const work = await mkdtemp(path.join(os.tmpdir(), "bambulab-mcp-v2-slice-"));
   try {
     const write = async (name: string, config: unknown) => {
       const file = path.join(work, name);

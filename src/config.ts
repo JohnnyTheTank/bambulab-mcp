@@ -30,7 +30,7 @@ export class ConfigError extends Error {
   override name = "ConfigError";
 }
 
-const warn = (message: string) => console.error(`[bambulab-mcp] ${message}`);
+const warn = (message: string) => console.error(`[bambulab-mcp-v2] ${message}`);
 
 export function expandHome(p: string, home = os.homedir()): string {
   if (p === "~") return home;
@@ -61,12 +61,12 @@ function packageRoot(): string {
 }
 
 export const DEFAULT_PRINTERS_FILE = (home = os.homedir()) =>
-  join(home, ".config", "bambulab-mcp", "printers.json");
+  join(home, ".config", "bambulab-mcp-v2", "printers.json");
 export const LEGACY_PRINTERS_FILE = (home = os.homedir()) =>
   join(home, ".config", "bambu-status-mcp", "printers.json");
 
 /**
- * BAMBU_PRINTERS_FILE, else ~/.config/bambulab-mcp/printers.json, else the file of
+ * BAMBU_PRINTERS_FILE, else ~/.config/bambulab-mcp-v2/printers.json, else the file of
  * bambu-status-mcp (the former name of this server) when only that one exists.
  */
 export function resolvePrintersFile(

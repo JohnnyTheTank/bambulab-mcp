@@ -4,7 +4,7 @@ Thanks for helping! Bug reports, reports from printers I could not test, and pul
 
 ## Report something
 
-- **Bugs**: open an issue with the output of `npx -y bambulab-mcp --check`, your printer model and firmware, your client and your OS (the form asks for them). The report never contains access codes; still look over what you paste.
+- **Bugs**: open an issue with the output of `npx -y bambulab-mcp-v2 --check`, your printer model and firmware, your client and your OS (the form asks for them). The report never contains access codes; still look over what you paste.
 - **A printer model that behaves differently** (X1, H2, P2 series, RTSP cameras, the newest models): what you asked, what the tool returned, and `printer_status` with `full: true` if the status looks wrong. Remove the serial number if you prefer.
 - **Security issues**: privately, see [SECURITY.md](SECURITY.md).
 
@@ -13,13 +13,13 @@ Thanks for helping! Bug reports, reports from printers I could not test, and pul
 You need Node.js 22 or newer. Bambu Studio and a printer are only needed to try things for real; the tests use fakes.
 
 ```bash
-git clone https://github.com/JohnnyTheTank/bambulab-mcp.git
-cd bambulab-mcp
+git clone https://github.com/JohnnyTheTank/bambulab-mcp-v2.git
+cd bambulab-mcp-v2
 npm install
 npm run build
 ```
 
-Point your MCP client at `node /absolute/path/to/bambulab-mcp/dist/index.js`, or call one tool directly:
+Point your MCP client at `node /absolute/path/to/bambulab-mcp-v2/dist/index.js`, or call one tool directly:
 
 ```bash
 npx tsx scripts/call.ts --list

@@ -1,7 +1,7 @@
 /**
  * Builds the MCPB bundle for one-click install in Claude Desktop:
  *
- *   npm run bundle   →   build/bambulab-mcp-X.Y.Z.mcpb
+ *   npm run bundle   →   build/bambulab-mcp-v2-X.Y.Z.mcpb
  *
  * The folder build/mcpb/ is what goes into the bundle: manifest.json, icon.png, a minimal
  * package.json (ES module type and the version the server reports) and dist/index.js with every

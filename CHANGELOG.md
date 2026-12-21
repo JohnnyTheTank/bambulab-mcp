@@ -1,8 +1,8 @@
-# Changelog — bambulab-mcp
+# Changelog — bambulab-mcp-v2
 
 ## 1.0.0 — 2026-12-21
 
-First release under the new name, on npm as `bambulab-mcp` and in the MCP Registry as `io.github.JohnnyTheTank/bambulab-mcp`. It replaces `bambu-status-mcp` (a single `server.js`): TypeScript, MCP SDK v2, tests through a real MCP client.
+First release under the new name, on npm as `bambulab-mcp-v2` and in the MCP Registry as `io.github.JohnnyTheTank/bambulab-mcp-v2`. It replaces `bambu-status-mcp` (a single `server.js`): TypeScript, MCP SDK v2, tests through a real MCP client.
 
 ### Printers
 
@@ -25,9 +25,9 @@ First release under the new name, on npm as `bambulab-mcp` and in the MCP Regist
 
 ### Setup
 
-- `npx -y bambulab-mcp --init` adds a printer step by step with a connection test and writes the list with permissions 600.
+- `npx -y bambulab-mcp-v2 --init` adds a printer step by step with a connection test and writes the list with permissions 600.
 - `--check` and the tool `check_setup` report printers, Bambu Studio, presets, ffmpeg and the switches, and test every printer.
-- The printer list moved to `~/.config/bambulab-mcp/printers.json`; `~/.config/bambu-status-mcp/printers.json` is still read when the new file does not exist.
+- The printer list moved to `~/.config/bambulab-mcp-v2/printers.json`; `~/.config/bambu-status-mcp/printers.json` is still read when the new file does not exist.
 - Resources `bambu://printers`, `bambu://printer/{name}`, `bambu://presets/{name}`; prompts `check_printers`, `prepare_print`, `watch_print`.
 - One-click bundle for Claude Desktop (`.mcpb`).
 

@@ -1,9 +1,9 @@
 /**
- * bambulab-mcp — entry point.
+ * bambulab-mcp-v2 — entry point.
  *
- *   bambulab-mcp            MCP server over stdio (this is what an MCP client starts)
- *   bambulab-mcp --init     add a printer to the printer list (src/cli.ts)
- *   bambulab-mcp --check    setup report, exit code 1 when something is missing
+ *   bambulab-mcp-v2            MCP server over stdio (this is what an MCP client starts)
+ *   bambulab-mcp-v2 --init     add a printer to the printer list (src/cli.ts)
+ *   bambulab-mcp-v2 --check    setup report, exit code 1 when something is missing
  */
 import { serveStdio } from "@modelcontextprotocol/server/stdio";
 import { runCli } from "./cli.js";
@@ -24,11 +24,11 @@ async function main() {
   // stdout carries protocol messages only.
   const flags = [config.allowControl && "control", config.allowPrint && "print"].filter(Boolean);
   console.error(
-    `[bambulab-mcp] ${config.version} ready on stdio (printers: ${config.printersFile}${flags.length ? `; enabled: ${flags.join(", ")}` : ""})`,
+    `[bambulab-mcp-v2] ${config.version} ready on stdio (printers: ${config.printersFile}${flags.length ? `; enabled: ${flags.join(", ")}` : ""})`,
   );
 }
 
 main().catch((e) => {
-  console.error(e instanceof ConfigError ? `[bambulab-mcp] ${e.message}` : e);
+  console.error(e instanceof ConfigError ? `[bambulab-mcp-v2] ${e.message}` : e);
   process.exit(1);
 });

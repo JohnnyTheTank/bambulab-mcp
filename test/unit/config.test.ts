@@ -27,7 +27,7 @@ describe("config", () => {
     expect(c.allowPrint).toBe(false);
     expect(c.mqttTimeoutMs).toBe(10_000);
     expect(c.sliceTimeoutMs).toBe(900_000);
-    expect(c.printersFile).toBe(path.join(home, ".config", "bambulab-mcp", "printers.json"));
+    expect(c.printersFile).toBe(path.join(home, ".config", "bambulab-mcp-v2", "printers.json"));
     expect(c.version).toMatch(/^\d+\.\d+\.\d+/);
   });
 
@@ -62,7 +62,7 @@ describe("config", () => {
     await mkdir(path.dirname(legacy), { recursive: true });
     await writeFile(legacy, "{}");
     expect(resolvePrintersFile({}, home)).toEqual({ file: legacy, legacy: true });
-    const current = path.join(home, ".config", "bambulab-mcp", "printers.json");
+    const current = path.join(home, ".config", "bambulab-mcp-v2", "printers.json");
     await mkdir(path.dirname(current), { recursive: true });
     await writeFile(current, "{}");
     expect(resolvePrintersFile({}, home)).toEqual({ file: current, legacy: false });

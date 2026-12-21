@@ -1,4 +1,4 @@
-/** Command-line flags of `bambulab-mcp`. Without a flag the entry point serves MCP over stdio. */
+/** Command-line flags of `bambulab-mcp-v2`. Without a flag the entry point serves MCP over stdio. */
 import { chmod, mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { createInterface } from "node:readline/promises";
@@ -9,24 +9,24 @@ import { slicingFacts } from "./printer/status.js";
 import { PLATES, PRINTER_NAME, type PrinterConfig, PrinterSchema, studioModel } from "./printers.js";
 import { runSetupCheck, type SetupDeps } from "./tools/setup.js";
 
-export const HELP = (version: string) => `bambulab-mcp ${version}
+export const HELP = (version: string) => `bambulab-mcp-v2 ${version}
 
 Usage:
-  bambulab-mcp              Run the MCP server over stdio (this is what an MCP client starts)
-  bambulab-mcp --init       Add a printer to the printer list, step by step, with a connection test
-                            (also: --add-printer)
-  bambulab-mcp --check      Print the setup report (same as the tool check_setup) and test every
-                            printer; exit code 1 when something is missing
-  bambulab-mcp --version    Print the version
+  bambulab-mcp-v2              Run the MCP server over stdio (this is what an MCP client starts)
+  bambulab-mcp-v2 --init       Add a printer to the printer list, step by step, with a connection test
+                               (also: --add-printer)
+  bambulab-mcp-v2 --check      Print the setup report (same as the tool check_setup) and test every
+                               printer; exit code 1 when something is missing
+  bambulab-mcp-v2 --version    Print the version
 
 Environment:
-  BAMBU_PRINTERS_FILE       Printer list (default: ~/.config/bambulab-mcp/printers.json)
+  BAMBU_PRINTERS_FILE       Printer list (default: ~/.config/bambulab-mcp-v2/printers.json)
   BAMBU_STUDIO_PATH         Bambu Studio executable or BambuStudio.app (default: auto-detect)
   BAMBU_FFMPEG_PATH         ffmpeg for the RTSP cameras of X1, H2 and P2 printers (default: ffmpeg)
   BAMBU_ALLOW_CONTROL       true: pause, resume, stop, speed, fans, deleting files on the SD card
   BAMBU_ALLOW_PRINT         true: uploading files and starting prints
 
-See https://github.com/JohnnyTheTank/bambulab-mcp`;
+See https://github.com/JohnnyTheTank/bambulab-mcp-v2`;
 
 export interface CliDeps {
   config: Config;

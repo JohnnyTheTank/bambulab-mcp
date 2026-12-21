@@ -48,7 +48,7 @@ export const WRITE_IDEMPOTENT = { ...WRITE, idempotentHint: true } as const;
 export const DESTRUCTIVE = { ...WRITE, destructiveHint: true } as const;
 
 /** The page of the interactive printer dashboard (MCP Apps), served by src/tools/dashboard.ts. */
-export const DASHBOARD_URI = "ui://bambulab-mcp/dashboard.html";
+export const DASHBOARD_URI = "ui://bambulab-mcp-v2/dashboard.html";
 
 /** `_meta` of a tool whose result the host shows in the dashboard. Hosts without MCP Apps ignore it. */
 export const DASHBOARD_META = { ui: { resourceUri: DASHBOARD_URI } };
@@ -81,7 +81,7 @@ export function result(message: string, data: Record<string, unknown>, images: I
 export function toolError(e: unknown): CallToolResult {
   if (e instanceof UserError) return text(e.message, { isError: true });
   if ((e as Error)?.name === "AbortError") return text("The request was cancelled.", { isError: true });
-  console.error("[bambulab-mcp] tool failed:", e);
+  console.error("[bambulab-mcp-v2] tool failed:", e);
   return text(`Unexpected error: ${(e as Error)?.message ?? String(e)}`, { isError: true });
 }
 

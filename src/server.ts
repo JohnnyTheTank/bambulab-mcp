@@ -17,7 +17,7 @@ import { registerSetupTools } from "./tools/setup.js";
 import { registerStudioTools } from "./tools/studio.js";
 import type { ToolEnv } from "./tools/util.js";
 
-export const SERVER_NAME = "bambulab-mcp";
+export const SERVER_NAME = "bambulab-mcp-v2";
 
 export function instructions(config: Pick<Config, "allowControl" | "allowPrint">): string {
   const control = config.allowControl
@@ -65,7 +65,7 @@ export function createServer({
       version: config.version,
       description:
         "Bambu Lab printers on the LAN and Bambu Studio: status, camera, files, light, slicing and 3MF inspection",
-      websiteUrl: "https://github.com/JohnnyTheTank/bambulab-mcp",
+      websiteUrl: "https://github.com/JohnnyTheTank/bambulab-mcp-v2",
     },
     { instructions: instructions(config) },
   );
