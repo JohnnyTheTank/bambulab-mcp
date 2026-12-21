@@ -220,6 +220,16 @@ function filament(tray, slot, activeId) {
   return entry;
 }
 
+/**
+ * The spool outside the AMS. A printer always reports one, even with nothing on the
+ * holder, so next to an AMS it only counts while the printer prints from it.
+ */
+function externalSpool(report) {
+  const spool = { id: "254", ...report.vt_tray };
+  const hasAms = (report.ams?.ams ?? []).length > 0;
+  return !hasAms || String(report.ams?.tray_now) === String(spool.id) ? spool : undefined;
+}
+
 function summarize(r, partial) {
   const out = { state: typeof r.gcode_state === "string" ? r.gcode_state : "UNKNOWN" };
   const active = ACTIVE_STATES.has(out.state);
@@ -250,7 +260,7 @@ function summarize(r, partial) {
       if (entry) filaments.push(entry);
     }
   }
-  const external = filament(r.vt_tray, "external spool", activeTray);
+  const external = filament(externalSpool(r), "external spool", activeTray);
   if (external) filaments.push(external);
   if (filaments.length > 0) out.filaments = filaments;
 
@@ -273,7 +283,8 @@ function slicingFacts(report) {
       if (tray.tray_type) spools.push({ id: String(Number(unit.id) * 4 + Number(tray.id)), filamentId: tray.tray_info_idx });
     }
   }
-  if (report.vt_tray?.tray_type) spools.push({ id: String(report.vt_tray.id), filamentId: report.vt_tray.tray_info_idx });
+  const external = externalSpool(report);
+  if (external?.tray_type) spools.push({ id: String(external.id), filamentId: external.tray_info_idx });
   const active = spools.find((spool) => spool.id === String(report.ams?.tray_now));
   const loaded = active ?? (spools.length === 1 ? spools[0] : undefined);
   return {
