@@ -29,7 +29,7 @@ export interface TestEnv {
 export async function testEnv(
   opts: { env?: Record<string, string>; printers?: Record<string, unknown> | null } = {},
 ): Promise<TestEnv> {
-  const dir = await mkdtemp(path.join(os.tmpdir(), "bambulab-mcp-"));
+  const dir = await mkdtemp(path.join(os.tmpdir(), "bambulab-mcp-v2-"));
   const printersFile = path.join(dir, "printers.json");
   if (opts.printers !== null) {
     await writeFile(printersFile, JSON.stringify(opts.printers ?? PRINTERS, null, 2));

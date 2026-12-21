@@ -1,4 +1,4 @@
-/** check_setup and `bambulab-mcp --check`: what is installed and configured. */
+/** check_setup and `bambulab-mcp-v2 --check`: what is installed and configured. */
 import { execFile } from "node:child_process";
 import { statSync } from "node:fs";
 import * as z from "zod/v4";
@@ -65,7 +65,7 @@ export async function runSetupCheck(config: Config, deps: SetupDeps = {}): Promi
   data.printers_file = config.printersFile;
   if (config.legacyPrintersFile) {
     hints.push(
-      `The printer list is read from ${config.printersFile}, the folder of this server's former name (bambu-status-mcp). Move it to ~/.config/bambulab-mcp/printers.json when convenient.`,
+      `The printer list is read from ${config.printersFile}, the folder of this server's former name (bambu-status-mcp). Move it to ~/.config/bambulab-mcp-v2/printers.json when convenient.`,
     );
   }
   if (printers) {

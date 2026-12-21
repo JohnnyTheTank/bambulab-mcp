@@ -3,7 +3,7 @@
 ## Reporting a vulnerability
 
 Please report security issues **privately** through GitHub:
-[Report a vulnerability](https://github.com/JohnnyTheTank/bambulab-mcp/security/advisories/new)
+[Report a vulnerability](https://github.com/JohnnyTheTank/bambulab-mcp-v2/security/advisories/new)
 (Security tab → *Report a vulnerability*). Do not open a public issue for them.
 
 Include what you found, how to reproduce it and what an attacker could do with it. You will get an

@@ -1,17 +1,17 @@
 {
-  "name": "bambulab-mcp",
+  "name": "bambulab-mcp-v2",
   "version": "1.0.0",
   "description": "MCP server for Bambu Lab 3D printers on your LAN and Bambu Studio: live status, camera, SD card, chamber light, slicing and 3MF inspection, with print control behind an explicit opt-in",
   "type": "module",
   "license": "MIT",
   "author": "Jonathan Hornung (https://github.com/JohnnyTheTank)",
-  "homepage": "https://github.com/JohnnyTheTank/bambulab-mcp#readme",
+  "homepage": "https://github.com/JohnnyTheTank/bambulab-mcp-v2#readme",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/JohnnyTheTank/bambulab-mcp.git"
+    "url": "git+https://github.com/JohnnyTheTank/bambulab-mcp-v2.git"
   },
   "bugs": {
-    "url": "https://github.com/JohnnyTheTank/bambulab-mcp/issues"
+    "url": "https://github.com/JohnnyTheTank/bambulab-mcp-v2/issues"
   },
   "keywords": [
     "mcp",
@@ -36,12 +36,12 @@
     "ai",
     "llm"
   ],
-  "mcpName": "io.github.JohnnyTheTank/bambulab-mcp",
+  "mcpName": "io.github.JohnnyTheTank/bambulab-mcp-v2",
   "engines": {
     "node": ">=22"
   },
   "bin": {
-    "bambulab-mcp": "dist/index.js"
+    "bambulab-mcp-v2": "dist/index.js"
   },
   "files": [
     "dist",

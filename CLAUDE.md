@@ -1,4 +1,4 @@
-# bambulab-mcp — notes for coding agents
+# bambulab-mcp-v2 — notes for coding agents
 
 Local MCP server for Bambu Lab printers on the LAN and Bambu Studio on this computer, on `@modelcontextprotocol/server` v2, Zod 4 (`import * as z from "zod/v4"`), Node ≥ 22, ESM, stdio only. It calls no language model and no cloud service. Successor of `bambu-status-mcp` (the old `server.js`/`slicer.js`); the printer list of that name is still read as a fallback.
 
@@ -21,5 +21,5 @@ Local MCP server for Bambu Lab printers on the LAN and Bambu Studio on this comp
 - The Bambu Studio window (`src/studio/gui.ts`): `open -a` on macOS, a detached process elsewhere. Tests pass a fake `GuiSystem`.
 - The dashboard is an MCP App (`@modelcontextprotocol/ext-apps`): `dashboard/index.html` + `dashboard/main.ts` (browser code, own tsconfig), bundled into one file by `scripts/build-dashboard.ts` because host iframes block other origins. It calls `printer_status`, `camera_snapshot` and `set_light` directly; there are no app-only tools. All text from printers goes in with `textContent`, never `innerHTML`. Claude Desktop caches UI resources: quit it fully after changing the page.
 - README lists tools, environment variables and the printer list fields by hand: update it with them (`.env.example` too, `server.json` for environment variables, `manifest.json` `user_config` for the variables the bundle sets).
-- Releases: bump `package.json` + both versions in `server.json` + the version in `manifest.json` + CHANGELOG `## X.Y.Z — date`, merge, `gh release create vX.Y.Z` → `release.yml` publishes to npm (Trusted Publishing) and the MCP Registry (OIDC) and attaches `bambulab-mcp-X.Y.Z.mcpb`; no manual `npm publish`/`mcp-publisher`.
-- MCPB bundle: `npm run bundle` → `build/bambulab-mcp-X.Y.Z.mcpb` (`scripts/bundle.ts`, `tsup.bundle.config.ts` inlines every dependency). Every optional `user_config` field needs a `default` (`""`), or the loader passes the literal `${user_config.…}`.
+- Releases: bump `package.json` + both versions in `server.json` + the version in `manifest.json` + CHANGELOG `## X.Y.Z — date`, merge, `gh release create vX.Y.Z` → `release.yml` publishes to npm (Trusted Publishing) and the MCP Registry (OIDC) and attaches `bambulab-mcp-v2-X.Y.Z.mcpb`; no manual `npm publish`/`mcp-publisher`.
+- MCPB bundle: `npm run bundle` → `build/bambulab-mcp-v2-X.Y.Z.mcpb` (`scripts/bundle.ts`, `tsup.bundle.config.ts` inlines every dependency). Every optional `user_config` field needs a `default` (`""`), or the loader passes the literal `${user_config.…}`.

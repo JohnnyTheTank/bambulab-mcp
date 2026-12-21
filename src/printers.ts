@@ -100,7 +100,7 @@ function readList(file: string): unknown {
     text = readFileSync(file, "utf8");
   } catch {
     throw new UserError(
-      `No printer list at ${file}. Run \`npx -y bambulab-mcp --init\` in a terminal, or create it as {"<name>": {"host": "...", "serial": "...", "access_code": "...", "model": "A1"}}.`,
+      `No printer list at ${file}. Run \`npx -y bambulab-mcp-v2 --init\` in a terminal, or create it as {"<name>": {"host": "...", "serial": "...", "access_code": "...", "model": "A1"}}.`,
     );
   }
   try {

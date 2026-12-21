@@ -5,7 +5,7 @@ body:
   - type: markdown
     attributes:
       value: |
-        Thanks for reporting! Security issues go [privately](https://github.com/JohnnyTheTank/bambulab-mcp/security/advisories/new), not here.
+        Thanks for reporting! Security issues go [privately](https://github.com/JohnnyTheTank/bambulab-mcp-v2/security/advisories/new), not here.
   - type: textarea
     id: what
     attributes:
@@ -17,14 +17,14 @@ body:
     id: check
     attributes:
       label: Output of the setup check
-      description: Run `npx -y bambulab-mcp --check` (or ask your client to run `check_setup`) and paste the report. It shows your printer models, Bambu Studio and ffmpeg, never access codes.
+      description: Run `npx -y bambulab-mcp-v2 --check` (or ask your client to run `check_setup`) and paste the report. It shows your printer models, Bambu Studio and ffmpeg, never access codes.
       render: text
     validations:
       required: true
   - type: input
     id: version
     attributes:
-      label: bambulab-mcp version
+      label: bambulab-mcp-v2 version
       placeholder: "1.0.0"
     validations:
       required: true

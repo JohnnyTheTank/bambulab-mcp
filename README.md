@@ -4,10 +4,10 @@
 
 Works with Claude Desktop, Claude Code, ChatGPT (desktop app), OpenAI Codex, Cursor, VS Code (Copilot), Windsurf, Cline, Gemini CLI, Zed and other MCP clients.
 
-[![npm](https://img.shields.io/npm/v/bambulab-mcp)](https://www.npmjs.com/package/bambulab-mcp)
-[![MCP Registry](https://img.shields.io/badge/MCP_Registry-bambulab--mcp-blue)](https://registry.modelcontextprotocol.io/v0/servers?search=io.github.JohnnyTheTank/bambulab-mcp)
-[![Node](https://img.shields.io/node/v/bambulab-mcp)](https://nodejs.org)
-[![License: MIT](https://img.shields.io/npm/l/bambulab-mcp)](LICENSE)
+[![npm](https://img.shields.io/npm/v/bambulab-mcp-v2)](https://www.npmjs.com/package/bambulab-mcp-v2)
+[![MCP Registry](https://img.shields.io/badge/MCP_Registry-bambulab--mcp--v2-blue)](https://registry.modelcontextprotocol.io/v0/servers?search=io.github.JohnnyTheTank/bambulab-mcp-v2)
+[![Node](https://img.shields.io/node/v/bambulab-mcp-v2)](https://nodejs.org)
+[![License: MIT](https://img.shields.io/npm/l/bambulab-mcp-v2)](LICENSE)
 
 A local [MCP](https://modelcontextprotocol.io) server for Bambu Lab 3D printers on your network and [Bambu Studio](https://bambulab.com/en/download/studio) on your computer. One server for all your printers: it reads their live status over the LAN (job, progress, finish time, temperatures, AMS spools, HMS errors), takes camera pictures, lists the SD card, switches the chamber light, slices models with Bambu Studio's command line and its own presets, reads sliced `.gcode.3mf` files and opens them in Bambu Studio's window. In clients with MCP Apps a live printer dashboard opens in the chat.
 
@@ -40,10 +40,10 @@ You need the **printer details** in every case: IP address, serial number and LA
 ### 1. Add your printers
 
 ```bash
-npx -y bambulab-mcp --init
+npx -y bambulab-mcp-v2 --init
 ```
 
-It asks for a name (`a1`, `garage-x1c`, …), the address, serial number, access code, model, an optional note for the assistant ("0.4 mm nozzle, AMS lite") and the build plate, tests the connection and saves the printer to `~/.config/bambulab-mcp/printers.json` with permissions `600`. Run it again for every printer. The file is read on every call, so a new printer or a changed access code works at once.
+It asks for a name (`a1`, `garage-x1c`, …), the address, serial number, access code, model, an optional note for the assistant ("0.4 mm nozzle, AMS lite") and the build plate, tests the connection and saves the printer to `~/.config/bambulab-mcp-v2/printers.json` with permissions `600`. Run it again for every printer. The file is read on every call, so a new printer or a changed access code works at once.
 
 <details>
 <summary>The printer list by hand</summary>
@@ -89,13 +89,13 @@ Names use `a-z`, `0-9`, `_` and `-`. Keep the file private (`chmod 600`): it hol
 - The printer and this computer must be on the same network, and the printer awake.
 - Newer firmware lets third-party software on the LAN only with **LAN only mode** and **Developer mode** switched on (Settings → WLAN on the printer). Without them the printer refuses the connection although the access code is right.
 - The access code changes when you switch LAN only mode on or off: read it again on the screen.
-- `npx -y bambulab-mcp --check` tests every printer and says which one fails and why.
+- `npx -y bambulab-mcp-v2 --check` tests every printer and says which one fails and why.
 
 </details>
 
 ### 2. Claude Desktop: one-click install
 
-1. Download `bambulab-mcp-<version>.mcpb` from the [latest release](https://github.com/JohnnyTheTank/bambulab-mcp/releases/latest).
+1. Download `bambulab-mcp-v2-<version>.mcpb` from the [latest release](https://github.com/JohnnyTheTank/bambulab-mcp-v2/releases/latest).
 2. Open the file: double-click it, drag it onto the Claude Desktop window, or install it under Settings → Extensions. The settings are optional: another printer list, the Bambu Studio and ffmpeg paths, and the two switches for [print control](#security-model).
 3. Ask in a new chat: *"Run check_setup, then show me my printers."*
 
@@ -103,7 +103,7 @@ Claude Desktop runs the bundle with its own Node.js. To update, install the `.mc
 
 ### 2. Other clients
 
-The server is on npm as [`bambulab-mcp`](https://www.npmjs.com/package/bambulab-mcp); `npx` fetches and starts it. Every client starts it the same way: command `npx`, arguments `-y bambulab-mcp`, plus optional [environment variables](#configuration). Only the place where this goes differs. Your client must start local (stdio) MCP servers; for camera pictures it should pass images to a model that can see them.
+The server is on npm as [`bambulab-mcp-v2`](https://www.npmjs.com/package/bambulab-mcp-v2); `npx` fetches and starts it. Every client starts it the same way: command `npx`, arguments `-y bambulab-mcp-v2`, plus optional [environment variables](#configuration). Only the place where this goes differs. Your client must start local (stdio) MCP servers; for camera pictures it should pass images to a model that can see them.
 
 <details>
 <summary><b>Claude Desktop</b> (by hand)</summary>
@@ -115,7 +115,7 @@ Settings → Developer → Edit Config opens `claude_desktop_config.json`:
   "mcpServers": {
     "bambu": {
       "command": "npx",
-      "args": ["-y", "bambulab-mcp"]
+      "args": ["-y", "bambulab-mcp-v2"]
     }
   }
 }
@@ -129,10 +129,10 @@ Restart Claude Desktop.
 <summary><b>Claude Code</b></summary>
 
 ```bash
-claude mcp add bambu --scope user -- npx -y bambulab-mcp
+claude mcp add bambu --scope user -- npx -y bambulab-mcp-v2
 ```
 
-With print control: `claude mcp add bambu --scope user -e BAMBU_ALLOW_CONTROL=true -- npx -y bambulab-mcp`.
+With print control: `claude mcp add bambu --scope user -e BAMBU_ALLOW_CONTROL=true -- npx -y bambulab-mcp-v2`.
 
 </details>
 
@@ -140,7 +140,7 @@ With print control: `claude mcp add bambu --scope user -e BAMBU_ALLOW_CONTROL=tr
 <summary><b>ChatGPT (desktop app) and OpenAI Codex</b></summary>
 
 ```bash
-codex mcp add bambu -- npx -y bambulab-mcp
+codex mcp add bambu -- npx -y bambulab-mcp-v2
 ```
 
 Or by hand in `~/.codex/config.toml`; the ChatGPT desktop app shares these servers:
@@ -148,7 +148,7 @@ Or by hand in `~/.codex/config.toml`; the ChatGPT desktop app shares these serve
 ```toml
 [mcp_servers.bambu]
 command = "npx"
-args = ["-y", "bambulab-mcp"]
+args = ["-y", "bambulab-mcp-v2"]
 startup_timeout_sec = 30
 
 [mcp_servers.bambu.env]
@@ -167,7 +167,7 @@ Cursor: `~/.cursor/mcp.json`. Windsurf: `~/.codeium/windsurf/mcp_config.json`. C
   "mcpServers": {
     "bambu": {
       "command": "npx",
-      "args": ["-y", "bambulab-mcp"]
+      "args": ["-y", "bambulab-mcp-v2"]
     }
   }
 }
@@ -186,7 +186,7 @@ Cursor: `~/.cursor/mcp.json`. Windsurf: `~/.codeium/windsurf/mcp_config.json`. C
     "bambu": {
       "type": "stdio",
       "command": "npx",
-      "args": ["-y", "bambulab-mcp"]
+      "args": ["-y", "bambulab-mcp-v2"]
     }
   }
 }
@@ -204,7 +204,7 @@ Zed's `settings.json`; the key is `context_servers`:
   "context_servers": {
     "bambu": {
       "command": "npx",
-      "args": ["-y", "bambulab-mcp"]
+      "args": ["-y", "bambulab-mcp-v2"]
     }
   }
 }
@@ -214,7 +214,7 @@ Zed's `settings.json`; the key is `context_servers`:
 
 ### 3. Check the setup
 
-`npx -y bambulab-mcp --check` in a terminal, or `check_setup` in a chat, lists the printers (never their access codes), tests that each one answers, finds Bambu Studio and its presets, checks ffmpeg for RTSP cameras and shows which control switches are on. Exit code 1 means something is missing; the report says what.
+`npx -y bambulab-mcp-v2 --check` in a terminal, or `check_setup` in a chat, lists the printers (never their access codes), tests that each one answers, finds Bambu Studio and its presets, checks ffmpeg for RTSP cameras and shows which control switches are on. Exit code 1 means something is missing; the report says what.
 
 ## Security model
 
@@ -241,7 +241,7 @@ All optional. Set them in the `env` block of your client's configuration ([`.env
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `BAMBU_PRINTERS_FILE` | `~/.config/bambulab-mcp/printers.json` | The printer list |
+| `BAMBU_PRINTERS_FILE` | `~/.config/bambulab-mcp-v2/printers.json` | The printer list |
 | `BAMBU_STUDIO_PATH` | auto-detect | Bambu Studio executable, its folder, or `BambuStudio.app` on macOS (`BAMBU_STUDIO_APP` is read too) |
 | `BAMBU_STUDIO_USER_DIR` | Bambu Studio's own | Folder with your saved presets (macOS `~/Library/Application Support/BambuStudio/user`) |
 | `BAMBU_FFMPEG_PATH` | `ffmpeg` on PATH | ffmpeg for the RTSP cameras of X1, H2 and P2 printers |
@@ -271,7 +271,7 @@ All optional. Set them in the `env` block of your client's configuration ([`.env
 | `upload_file` | Copies a `.gcode.3mf` to the SD card. Needs `BAMBU_ALLOW_PRINT` |
 | `start_print` | Starts a `.gcode.3mf` from the SD card (`confirm: true`), with the AMS slot of the loaded filament or one you name. Needs `BAMBU_ALLOW_PRINT` |
 
-Resources: `bambu://printers`, `bambu://printer/{name}` (with live status), `bambu://presets/{name}`, and the dashboard page `ui://bambulab-mcp/dashboard.html` (MCP Apps). Prompts: `check_printers`, `prepare_print`, `watch_print`.
+Resources: `bambu://printers`, `bambu://printer/{name}` (with live status), `bambu://presets/{name}`, and the dashboard page `ui://bambulab-mcp-v2/dashboard.html` (MCP Apps). Prompts: `check_printers`, `prepare_print`, `watch_print`.
 
 ## Slicing
 
@@ -305,11 +305,11 @@ Bambu Studio is found in its default place (macOS `/Applications/BambuStudio.app
 ## Development
 
 ```bash
-git clone https://github.com/JohnnyTheTank/bambulab-mcp.git
-cd bambulab-mcp
+git clone https://github.com/JohnnyTheTank/bambulab-mcp-v2.git
+cd bambulab-mcp-v2
 npm install
 npm run build        # dist/index.js and dist/dashboard.html
-npm run bundle       # optional: build/bambulab-mcp-<version>.mcpb for Claude Desktop
+npm run bundle       # optional: build/bambulab-mcp-v2-<version>.mcpb for Claude Desktop
 ```
 
 ```bash
@@ -322,7 +322,7 @@ npx tsx scripts/call.ts camera_snapshot '{"printer":"a1"}' --images /tmp/out
 npx tsx scripts/dashboard-preview.ts [--real]                 # the dashboard in a browser: http://localhost:5179
 ```
 
-Point a client at `node /absolute/path/to/bambulab-mcp/dist/index.js` to use a checkout. Notes for coding agents are in [CLAUDE.md](CLAUDE.md), how to contribute in [CONTRIBUTING.md](CONTRIBUTING.md).
+Point a client at `node /absolute/path/to/bambulab-mcp-v2/dist/index.js` to use a checkout. Notes for coding agents are in [CLAUDE.md](CLAUDE.md), how to contribute in [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## Security
 

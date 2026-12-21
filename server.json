@@ -1,18 +1,18 @@
 {
   "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
-  "name": "io.github.JohnnyTheTank/bambulab-mcp",
+  "name": "io.github.JohnnyTheTank/bambulab-mcp-v2",
   "title": "Bambu Lab MCP",
   "description": "Bambu Lab printers on your LAN and Bambu Studio: status, camera, files, light, slicing, 3MF checks.",
   "repository": {
-    "url": "https://github.com/JohnnyTheTank/bambulab-mcp",
+    "url": "https://github.com/JohnnyTheTank/bambulab-mcp-v2",
     "source": "github"
   },
-  "websiteUrl": "https://github.com/JohnnyTheTank/bambulab-mcp",
+  "websiteUrl": "https://github.com/JohnnyTheTank/bambulab-mcp-v2",
   "version": "1.0.0",
   "packages": [
     {
       "registryType": "npm",
-      "identifier": "bambulab-mcp",
+      "identifier": "bambulab-mcp-v2",
       "version": "1.0.0",
       "transport": {
         "type": "stdio"
@@ -20,7 +20,7 @@
       "environmentVariables": [
         {
           "name": "BAMBU_PRINTERS_FILE",
-          "description": "Printer list (default ~/.config/bambulab-mcp/printers.json); create it with npx -y bambulab-mcp --init",
+          "description": "Printer list (default ~/.config/bambulab-mcp-v2/printers.json); create it with npx -y bambulab-mcp-v2 --init",
           "isRequired": false
         },
         {

@@ -1,22 +1,22 @@
 {
   "$schema": "https://raw.githubusercontent.com/modelcontextprotocol/mcpb/main/schemas/mcpb-manifest-v0.4.schema.json",
   "manifest_version": "0.4",
-  "name": "bambulab-mcp",
+  "name": "bambulab-mcp-v2",
   "display_name": "Bambu Lab",
   "version": "1.0.0",
   "description": "Your Bambu Lab printers and Bambu Studio in Claude: status, camera, files, light, slicing.",
-  "long_description": "A local MCP server for Bambu Lab 3D printers on your network and Bambu Studio on this computer. Claude sees what every printer is doing (job, progress, finish time, temperatures, AMS spools, HMS errors), takes camera pictures, lists the SD card, switches the chamber light, slices models with Bambu Studio's own presets for the nozzle and filament that are really loaded, reads sliced .gcode.3mf files and opens them in Bambu Studio. A live printer dashboard opens right in the chat.\n\nSafe by default: pausing, stopping, uploading and starting prints are off until you switch them on below, and stopping or starting still needs your go-ahead in the chat. Talks to the printers over the LAN only (MQTT, camera, FTPS), no Bambu cloud. Set up the printer list with `npx -y bambulab-mcp --init`. Slicing needs Bambu Studio; the cameras of X1, H2 and P2 printers need ffmpeg.",
+  "long_description": "A local MCP server for Bambu Lab 3D printers on your network and Bambu Studio on this computer. Claude sees what every printer is doing (job, progress, finish time, temperatures, AMS spools, HMS errors), takes camera pictures, lists the SD card, switches the chamber light, slices models with Bambu Studio's own presets for the nozzle and filament that are really loaded, reads sliced .gcode.3mf files and opens them in Bambu Studio. A live printer dashboard opens right in the chat.\n\nSafe by default: pausing, stopping, uploading and starting prints are off until you switch them on below, and stopping or starting still needs your go-ahead in the chat. Talks to the printers over the LAN only (MQTT, camera, FTPS), no Bambu cloud. Set up the printer list with `npx -y bambulab-mcp-v2 --init`. Slicing needs Bambu Studio; the cameras of X1, H2 and P2 printers need ffmpeg.",
   "author": {
     "name": "Jonathan Hornung",
     "url": "https://github.com/JohnnyTheTank"
   },
   "repository": {
     "type": "git",
-    "url": "https://github.com/JohnnyTheTank/bambulab-mcp"
+    "url": "https://github.com/JohnnyTheTank/bambulab-mcp-v2"
   },
-  "homepage": "https://github.com/JohnnyTheTank/bambulab-mcp#readme",
-  "documentation": "https://github.com/JohnnyTheTank/bambulab-mcp#readme",
-  "support": "https://github.com/JohnnyTheTank/bambulab-mcp/issues",
+  "homepage": "https://github.com/JohnnyTheTank/bambulab-mcp-v2#readme",
+  "documentation": "https://github.com/JohnnyTheTank/bambulab-mcp-v2#readme",
+  "support": "https://github.com/JohnnyTheTank/bambulab-mcp-v2/issues",
   "icon": "icon.png",
   "license": "MIT",
   "keywords": [
@@ -50,7 +50,7 @@
     "printers_file": {
       "type": "file",
       "title": "Printer list",
-      "description": "JSON file with your printers (address, serial number, access code, model). Empty: ~/.config/bambulab-mcp/printers.json. Create it with `npx -y bambulab-mcp --init`.",
+      "description": "JSON file with your printers (address, serial number, access code, model). Empty: ~/.config/bambulab-mcp-v2/printers.json. Create it with `npx -y bambulab-mcp-v2 --init`.",
       "default": "",
       "required": false
     },
