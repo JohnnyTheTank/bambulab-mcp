@@ -1,0 +1,186 @@
+/** Read tools for the printers: status, camera, SD card files, and the chamber light. */
+import { registerAppTool } from "@modelcontextprotocol/ext-apps/server";
+import * as z from "zod/v4";
+import { explainPrinterError, UserError } from "../errors.js";
+import { checkRemotePath, DEFAULT_FOLDERS, type Listing } from "../printer/ftps.js";
+import { type RawReport, type StatusSummary, statusLine, summarizeReport } from "../printer/status.js";
+import { cameraProtocol, describePrinters, loadPrinters, publicPrinter } from "../printers.js";
+import {
+  DASHBOARD_META,
+  onPrinter,
+  printerArg,
+  READ,
+  result,
+  safe,
+  type ToolEnv,
+  WRITE_IDEMPOTENT,
+} from "./util.js";
+
+export type PrinterState =
+  | { name: string; model?: string; note?: string; camera: string; status: StatusSummary }
+  | { name: string; model?: string; note?: string; camera: string; error: string }
+  | { name: string; model?: string; note?: string; camera: string; raw: RawReport };
+
+/** Status of the named printers (all when none is named), side by side; a printer that fails has `error`. */
+export async function collectStatus(
+  env: Pick<ToolEnv, "config" | "printers">,
+  printer: string | undefined,
+  opts: { full?: boolean; signal?: AbortSignal } = {},
+): Promise<PrinterState[]> {
+  const printers = loadPrinters(env.config);
+  if (printer && !printers[printer]) {
+    throw new UserError(`Unknown printer "${printer}". Configured: ${Object.keys(printers).join(", ")}.`);
+  }
+  const wanted = printer ? [printers[printer]!] : Object.values(printers);
+  return Promise.all(
+    wanted.map(async (p): Promise<PrinterState> => {
+      const head = {
+        name: p.name,
+        ...(p.model ? { model: p.model } : {}),
+        ...(p.note ? { note: p.note } : {}),
+        camera: cameraProtocol(p),
+      };
+      try {
+        const { report, partial } = await env.printers.report(p, { signal: opts.signal });
+        return opts.full ? { ...head, raw: report } : { ...head, status: summarizeReport(report, partial) };
+      } catch (e) {
+        if ((e as Error)?.name === "AbortError") throw e;
+        return { ...head, error: explainPrinterError(p.name, p, env.config.printersFile, e) };
+      }
+    }),
+  );
+}
+
+export function statusText(states: PrinterState[]): string {
+  return states
+    .map((s) => {
+      if ("error" in s) return s.error;
+      if ("raw" in s)
+        return `${s.name}: raw report with ${Object.keys(s.raw).length} fields (see structuredContent).`;
+      const line = statusLine(s.name, s.status);
+      const filaments = s.status.filaments
+        ?.map(
+          (f) =>
+            `${f.active ? "▶ " : ""}${f.slot} ${[f.type, f.name, f.color].filter(Boolean).join(" ")}${f.remaining_percent !== undefined ? ` ${f.remaining_percent} %` : ""}`,
+        )
+        .join("; ");
+      return filaments ? `${line}\n  filament: ${filaments}` : line;
+    })
+    .join("\n");
+}
+
+export function registerPrinterTools(env: ToolEnv, known: string[]) {
+  const { server, config } = env;
+  let fleet = "none configured yet (run check_setup)";
+  try {
+    fleet = describePrinters(loadPrinters(config));
+  } catch {
+    // Reported by check_setup and by every call.
+  }
+
+  registerAppTool(
+    server,
+    "printer_status",
+    {
+      title: "Printer status",
+      description: `Bambu Lab: live status of one printer or, without "printer", of all of them: state, job, stage, progress, layer, remaining time and finish time, nozzle/bed/chamber temperatures, nozzle, fans, loaded filaments (AMS slots with colour and remaining amount) and errors (HMS codes). In clients with MCP Apps the result opens the printer dashboard. Printers: ${fleet}.`,
+      inputSchema: z.object({
+        printer: printerArg(known).optional().describe("Which printer. Leave out for all printers."),
+        full: z
+          .boolean()
+          .optional()
+          .describe("Return the printer's whole raw report instead of the summary. Large; for debugging."),
+      }),
+      annotations: READ,
+      _meta: DASHBOARD_META,
+    },
+    safe(async ({ printer, full }, ctx) => {
+      const states = await collectStatus(env, printer, { full, signal: ctx.mcpReq.signal });
+      const failed = states.filter((s) => "error" in s);
+      const r = result(statusText(states), { printers: states });
+      return failed.length === states.length ? { ...r, isError: true } : r;
+    }),
+  );
+
+  server.registerTool(
+    "camera_snapshot",
+    {
+      title: "Camera snapshot",
+      description: `Bambu Lab: one current picture from a printer's built-in camera, as a JPEG. A1 and P1 series over their camera port; X1, H2 and P2 series over RTSP, which needs ffmpeg. In a dark room switch the chamber light on first (set_light). Printers: ${fleet}.`,
+      inputSchema: z.object({ printer: printerArg(known) }),
+      annotations: READ,
+    },
+    safe(async ({ printer }, ctx) => {
+      const { value: jpeg } = await onPrinter(env, printer, (p) =>
+        env.printers.snapshot(p, { signal: ctx.mcpReq.signal }),
+      );
+      const when = new Date().toLocaleString("sv-SE");
+      return result(`Camera of ${printer}, taken ${when}.`, {}, [
+        { data: jpeg.toString("base64"), mimeType: "image/jpeg" },
+      ]);
+    }),
+  );
+
+  server.registerTool(
+    "list_files",
+    {
+      title: "List files on the printer",
+      description: `Bambu Lab: files on a printer's SD card, newest first, with size and date. Without "folder" it lists the top level and the folders ${DEFAULT_FOLDERS.map((f) => `/${f}`).join(", ")}. Nothing is read, written or deleted. Printers: ${fleet}.`,
+      inputSchema: z.object({
+        printer: printerArg(known),
+        folder: z.string().max(512).optional().describe('One folder to list instead, e.g. "/timelapse".'),
+      }),
+      annotations: READ,
+    },
+    safe(async ({ printer, folder }, ctx) => {
+      const dir = folder ? checkRemotePath(folder, "folder") : undefined;
+      const { value: listing } = await onPrinter(env, printer, (p) =>
+        env.printers.listFiles(p, dir, { signal: ctx.mcpReq.signal }),
+      );
+      return result(listingText(printer, listing), { printer, folders: listing });
+    }),
+  );
+
+  server.registerTool(
+    "set_light",
+    {
+      title: "Switch the chamber light",
+      description: `Bambu Lab: switches a printer's chamber light on or off, e.g. before a camera picture in a dark room. Printers: ${fleet}.`,
+      inputSchema: z.object({
+        printer: printerArg(known),
+        on: z.boolean().describe("true switches the light on, false off."),
+      }),
+      annotations: WRITE_IDEMPOTENT,
+    },
+    safe(async ({ printer, on }, ctx) => {
+      const { value } = await onPrinter(env, printer, (p) =>
+        env.printers.setLight(p, on, { signal: ctx.mcpReq.signal }),
+      );
+      const state = on ? "on" : "off";
+      const message = value.confirmed
+        ? `The light of ${printer} is ${state}.`
+        : `Asked ${printer} to switch the light ${state}, but the printer did not confirm it. Check with printer_status or a camera picture.`;
+      return result(message, { printer, light: state, confirmed: value.confirmed });
+    }),
+  );
+}
+
+export function listingText(printer: string, listing: Listing): string {
+  const lines = [`SD card of ${printer}:`];
+  for (const [folder, entries] of Object.entries(listing)) {
+    const files = entries.filter((e) => "name" in e).length;
+    const folders = entries.filter((e) => "folder" in e).length;
+    lines.push(
+      `${folder}: ${files} file${files === 1 ? "" : "s"}${folders ? `, ${folders} folder${folders === 1 ? "" : "s"}` : ""}`,
+    );
+    for (const e of entries.slice(0, 15)) {
+      if ("folder" in e) lines.push(`  ${e.folder}/`);
+      else if ("name" in e) lines.push(`  ${e.name} (${e.size_kb} KB${e.modified ? `, ${e.modified}` : ""})`);
+      else lines.push(`  ${e.note}`);
+    }
+    if (entries.length > 15) lines.push(`  … ${entries.length - 15} more in structuredContent`);
+  }
+  return lines.join("\n");
+}
+
+export { publicPrinter };

@@ -1,0 +1,374 @@
+/**
+ * Fakes for tests and the dashboard preview: printers that answer from recorded reports, a Bambu
+ * Studio preset folder with a few presets, and a Bambu Studio command line that writes a sliced
+ * file like the real one. Nothing here touches the network or starts a program.
+ */
+import { mkdir, readFile, writeFile } from "node:fs/promises";
+import path from "node:path";
+import type { CallOptions, PrinterClient } from "../src/printer/client.js";
+import type { Listing } from "../src/printer/ftps.js";
+import type { Fan, PrintAction, StartPrintOptions } from "../src/printer/mqtt.js";
+import type { RawReport } from "../src/printer/status.js";
+import type { PrinterEntry } from "../src/printers.js";
+import { makeArchive } from "../src/studio/archive.js";
+import type { StudioLocation } from "../src/studio/locate.js";
+import type { StudioRunner } from "../src/studio/slicer.js";
+
+/** A smallest valid JPEG header is enough: the tools pass the bytes through. */
+export const JPEG = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46, 0xff, 0xd9]);
+/** 1×1 PNG. */
+export const PNG = Buffer.from(
+  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==",
+  "base64",
+);
+
+const filler = Object.fromEntries(Array.from({ length: 20 }, (_, i) => [`filler_${i}`, i]));
+
+/** An A1 printing from its AMS lite, slot 2 active. */
+export const PRINTING_REPORT: RawReport = {
+  ...filler,
+  gcode_state: "RUNNING",
+  subtask_name: "bracket",
+  stg_cur: 0,
+  mc_percent: 42,
+  layer_num: 63,
+  total_layer_num: 150,
+  mc_remaining_time: 37,
+  spd_lvl: 2,
+  nozzle_temper: 219.6,
+  nozzle_target_temper: 220,
+  bed_temper: 65,
+  bed_target_temper: 65,
+  nozzle_diameter: "0.4",
+  nozzle_type: "stainless_steel",
+  cooling_fan_speed: "15",
+  lights_report: [{ node: "chamber_light", mode: "on" }],
+  wifi_signal: "-48dBm",
+  hms: [],
+  ams: {
+    tray_now: "1",
+    ams: [
+      {
+        id: "0",
+        tray: [
+          {
+            id: "0",
+            tray_type: "PLA",
+            tray_sub_brands: "PLA Basic",
+            tray_color: "FFFFFFFF",
+            tray_info_idx: "GFA00",
+            tag_uid: "0000000000000000",
+            remain: -1,
+          },
+          {
+            id: "1",
+            tray_type: "PETG",
+            tray_sub_brands: "PETG HF",
+            tray_color: "000000FF",
+            tray_info_idx: "GFG02",
+            tag_uid: "A1B2C3D4E5F60708",
+            remain: 55,
+          },
+          { id: "2" },
+          { id: "3" },
+        ],
+      },
+    ],
+  },
+  vt_tray: { id: "254", tray_type: "" },
+};
+
+/** An A1 mini, idle, with a spool on the external holder. */
+export const IDLE_REPORT: RawReport = {
+  ...filler,
+  gcode_state: "FINISH",
+  subtask_name: "cube",
+  mc_percent: 100,
+  nozzle_temper: 28,
+  nozzle_target_temper: 0,
+  bed_temper: 27,
+  bed_target_temper: 0,
+  nozzle_diameter: "0.6",
+  nozzle_type: "hardened_steel",
+  lights_report: [{ node: "chamber_light", mode: "off" }],
+  hms: [{ attr: 0x03000100, code: 0x00010004 }],
+  vt_tray: { id: "254", tray_type: "PETG", tray_color: "FF6A13FF", tray_info_idx: "GFG99" },
+};
+
+export interface FakeCall {
+  method: string;
+  printer: string;
+  args: unknown[];
+}
+
+/** Printers that answer from `reports`; a printer without a report is unreachable. */
+export function fakePrinters(reports: Record<string, RawReport | Error> = {}) {
+  const calls: FakeCall[] = [];
+  const files: Record<string, Listing> = {};
+  const record = (method: string, p: PrinterEntry, ...args: unknown[]) =>
+    calls.push({ method, printer: p.name, args });
+  const reportOf = (p: PrinterEntry) => {
+    const r = reports[p.name];
+    if (r instanceof Error) throw r;
+    if (!r) throw new Error("not reachable");
+    return r;
+  };
+  const ok = async () => ({ confirmed: true });
+  const client: PrinterClient = {
+    report: async (p: PrinterEntry, _o?: CallOptions) => {
+      record("report", p);
+      return { report: structuredClone(reportOf(p)), partial: false };
+    },
+    setLight: async (p, on) => {
+      reportOf(p);
+      record("setLight", p, on);
+      return ok();
+    },
+    control: async (p, action: PrintAction) => {
+      reportOf(p);
+      record("control", p, action);
+      return ok();
+    },
+    speed: async (p, level) => {
+      record("speed", p, level);
+      return ok();
+    },
+    fan: async (p, fan: Fan, percent) => {
+      record("fan", p, fan, percent);
+      return ok();
+    },
+    startPrint: async (p, opts: StartPrintOptions) => {
+      record("startPrint", p, opts);
+      return ok();
+    },
+    snapshot: async (p) => {
+      reportOf(p);
+      record("snapshot", p);
+      return JPEG;
+    },
+    listFiles: async (p, folder) => {
+      reportOf(p);
+      record("listFiles", p, folder);
+      return (
+        files[p.name] ?? {
+          "/": [
+            { folder: "cache" },
+            { name: "bracket.gcode.3mf", size_kb: 812, modified: "2026-12-20 18:02" },
+          ],
+          "/cache": [{ name: "cube.gcode.3mf", size_kb: 120, modified: "2026-12-19 09:10" }],
+        }
+      );
+    },
+    upload: async (p, local, remote) => {
+      record("upload", p, local, remote);
+    },
+    deleteFile: async (p, remote) => {
+      record("deleteFile", p, remote);
+    },
+  };
+  return { client, calls, files };
+}
+
+/** The printer list used by most tests. Access codes and serials are fake. */
+export const PRINTERS = {
+  a1: {
+    host: "192.0.2.10",
+    serial: "SERIAL-A1",
+    access_code: "SECRET-A1",
+    model: "A1",
+    note: "0.4 mm nozzle, AMS lite",
+    nozzle_mm: 0.4,
+  },
+  a1mini: {
+    host: "192.0.2.11",
+    serial: "SERIAL-A1M",
+    access_code: "SECRET-A1M",
+    model: "A1 mini",
+    nozzle_mm: 0.6,
+    plate: "High Temp Plate",
+  },
+  x1c: { host: "192.0.2.12", serial: "SERIAL-X1C", access_code: "SECRET-X1C", model: "X1C" },
+};
+
+const json = (dir: string, name: string, data: unknown) =>
+  writeFile(path.join(dir, `${name}.json`), JSON.stringify(data, null, 2));
+
+/** A Bambu Studio preset folder (profiles/BBL) with the A1 and A1 mini, two processes and three filaments. */
+export async function writePresets(root: string): Promise<{ systemPresets: string; userPresets: string }> {
+  const sys = path.join(root, "profiles", "BBL");
+  const user = path.join(root, "user");
+  for (const d of ["machine", "process", "filament"]) await mkdir(path.join(sys, d), { recursive: true });
+  const m = path.join(sys, "machine");
+  await json(m, "fdm_machine_common", {
+    type: "machine",
+    name: "fdm_machine_common",
+    instantiation: "false",
+    printable_height: "250",
+    nozzle_volume_type: ["Standard"],
+  });
+  for (const [model, bed, code] of [
+    ["A1", "Textured PEI Plate", "A1"],
+    ["A1 mini", "Textured PEI Plate", "A1M"],
+  ] as const) {
+    await json(m, `Bambu Lab ${model}`, {
+      type: "machine_model",
+      name: `Bambu Lab ${model}`,
+      default_bed_type: bed,
+      not_support_bed_type: "3D Effect Plate",
+    });
+    for (const nozzle of ["0.4", "0.6"]) {
+      await json(m, `Bambu Lab ${model} ${nozzle} nozzle template start`, {
+        type: "machine",
+        name: `Bambu Lab ${model} ${nozzle} nozzle template start`,
+        instantiation: "false",
+        machine_start_gcode: `; start ${model}`,
+      });
+      await json(m, `Bambu Lab ${model} ${nozzle} nozzle`, {
+        type: "machine",
+        name: `Bambu Lab ${model} ${nozzle} nozzle`,
+        inherits: "fdm_machine_common",
+        include: [`Bambu Lab ${model} ${nozzle} nozzle template start`],
+        instantiation: "true",
+        printer_model: `Bambu Lab ${model}`,
+        nozzle_diameter: [nozzle],
+        default_print_profile: `0.20mm Standard @BBL ${code}${nozzle === "0.4" ? "" : ` ${nozzle} nozzle`}`,
+        default_filament_profile: [`Bambu PLA Basic @BBL ${code}`],
+      });
+    }
+  }
+  const p = path.join(sys, "process");
+  await json(p, "fdm_process_common", {
+    type: "process",
+    name: "fdm_process_common",
+    instantiation: "false",
+    wall_loops: "2",
+    sparse_infill_density: "15%",
+    enable_support: "0",
+    brim_type: "auto_brim",
+  });
+  for (const code of ["A1", "A1M"]) {
+    const model = code === "A1" ? "A1" : "A1 mini";
+    for (const [nozzle, suffix] of [
+      ["0.4", ""],
+      ["0.6", " 0.6 nozzle"],
+    ] as const) {
+      const printers = [`Bambu Lab ${model} ${nozzle} nozzle`];
+      await json(p, `0.20mm Standard @BBL ${code}${suffix}`, {
+        type: "process",
+        name: `0.20mm Standard @BBL ${code}${suffix}`,
+        inherits: "fdm_process_common",
+        instantiation: "true",
+        layer_height: "0.2",
+        compatible_printers: printers,
+      });
+      await json(p, `0.16mm Optimal @BBL ${code}${suffix}`, {
+        type: "process",
+        name: `0.16mm Optimal @BBL ${code}${suffix}`,
+        inherits: "fdm_process_common",
+        instantiation: "true",
+        layer_height: "0.16",
+        compatible_printers: printers,
+      });
+    }
+  }
+  const f = path.join(sys, "filament");
+  await json(f, "fdm_filament_common", {
+    type: "filament",
+    name: "fdm_filament_common",
+    instantiation: "false",
+    nozzle_temperature: ["220"],
+    required_nozzle_HRC: ["3"],
+  });
+  for (const code of ["A1", "A1M"]) {
+    const model = code === "A1" ? "A1" : "A1 mini";
+    const printers = ["0.4", "0.6"].map((n) => `Bambu Lab ${model} ${n} nozzle`);
+    await json(f, `Bambu PLA Basic @BBL ${code}`, {
+      type: "filament",
+      name: `Bambu PLA Basic @BBL ${code}`,
+      inherits: "fdm_filament_common",
+      instantiation: "true",
+      filament_id: "GFA00",
+      filament_type: ["PLA"],
+      compatible_printers: printers,
+    });
+    await json(f, `Bambu PETG HF @BBL ${code}`, {
+      type: "filament",
+      name: `Bambu PETG HF @BBL ${code}`,
+      inherits: "fdm_filament_common",
+      instantiation: "true",
+      filament_id: "GFG02",
+      filament_type: ["PETG"],
+      nozzle_temperature: ["240"],
+      compatible_printers: printers,
+    });
+    await json(f, `Generic PETG-CF @BBL ${code}`, {
+      type: "filament",
+      name: `Generic PETG-CF @BBL ${code}`,
+      inherits: "fdm_filament_common",
+      instantiation: "true",
+      filament_id: "GFG98",
+      filament_type: ["PETG-CF"],
+      required_nozzle_HRC: ["40"],
+      compatible_printers: printers,
+    });
+  }
+  // A saved user preset: no "type", the folder says what it is.
+  const userProcess = path.join(user, "12345", "process");
+  await mkdir(userProcess, { recursive: true });
+  await json(userProcess, "My strong A1", {
+    name: "My strong A1",
+    inherits: "0.20mm Standard @BBL A1",
+    from: "User",
+    wall_loops: "4",
+    sparse_infill_density: "40%",
+  });
+  return { systemPresets: sys, userPresets: user };
+}
+
+export function fakeStudioLocation(presets: { systemPresets: string; userPresets: string }): StudioLocation {
+  return { bin: "/fake/BambuStudio", ...presets, version: "02.09.02", source: "default location" };
+}
+
+/**
+ * Bambu Studio's command line, faked: reads the settings it was given, writes result.json and a
+ * sliced .gcode.3mf with project_settings.config (the merged settings, as the real one does),
+ * model_settings.config and slice_info.config. `fail` makes it exit like a failed slice.
+ */
+export function fakeStudioRunner(opts: { fail?: number; unknownKeys?: string[] } = {}) {
+  const runs: string[][] = [];
+  const runner: StudioRunner = async (_bin, args, { cwd }) => {
+    runs.push(args);
+    const value = (flag: string) => args[args.indexOf(flag) + 1]!;
+    if (opts.fail) {
+      await writeFile(
+        path.join(cwd, "result.json"),
+        JSON.stringify({ return_code: opts.fail, error_string: "" }),
+      );
+      return { code: opts.fail & 0xff, stdout: "", stderr: "[error] slicing failed" };
+    }
+    const [machineFile, processFile] = value("--load-settings").split(";");
+    const read = async (f: string) => JSON.parse(await readFile(f!, "utf8"));
+    const [machine, process, filament] = await Promise.all([
+      read(machineFile!),
+      read(processFile!),
+      read(value("--load-filaments")),
+    ]);
+    const settings: Record<string, unknown> = { ...machine, ...process, ...filament };
+    for (const key of opts.unknownKeys ?? []) delete settings[key];
+    const archive = makeArchive({
+      "Metadata/project_settings.config": JSON.stringify(settings),
+      "Metadata/model_settings.config":
+        '<?xml version="1.0"?>\n<config>\n  <plate>\n    <metadata key="plater_id" value="1"/>\n    <metadata key="plater_name" value=""/>\n  </plate>\n</config>\n',
+      "Metadata/slice_info.config": `<?xml version="1.0"?>\n<config>\n  <header>\n    <header_item key="X-BBL-Client-Version" value="02.09.02.65"/>\n  </header>\n  <plate>\n    <metadata key="index" value="1"/>\n    <metadata key="prediction" value="4867"/>\n    <metadata key="weight" value="22.18"/>\n    <metadata key="support_used" value="false"/>\n    <object identify_id="8" name="cube" skipped="false" />\n    <filament id="1" tray_info_idx="GFG02" type="PETG" color="#00AE42" used_m="7.38" used_g="22.18" />\n    <warning msg="not_support_traditional_timelapse" level="2" />\n  </plate>\n</config>\n`,
+      "Metadata/plate_1.png": PNG,
+      "Metadata/plate_1.gcode": "; gcode\nG28\n",
+    });
+    await writeFile(path.join(value("--outputdir"), value("--export-3mf")), archive);
+    await writeFile(
+      path.join(cwd, "result.json"),
+      JSON.stringify({ return_code: 0, error_string: "Success." }),
+    );
+    return { code: 0, stdout: "ok", stderr: "" };
+  };
+  return { runner, runs };
+}

@@ -1,0 +1,95 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<meta name="color-scheme" content="light dark" />
+<title>Bambu Lab printers</title>
+<style>
+  :root {
+    --ink: var(--color-text-primary, #1d1f23);
+    --sub: var(--color-text-secondary, #5d636e);
+    --faint: var(--color-text-tertiary, #8a909b);
+    --line: var(--color-border-secondary, rgba(0, 0, 0, 0.1));
+    --panel: var(--color-background-secondary, #f6f6f4);
+    --card: var(--color-background-primary, #ffffff);
+    --danger: var(--color-text-danger, #b42318);
+    --accent: #00ae42;
+    --busy: #2f6fdb;
+    --warn: #c27803;
+    --radius: var(--border-radius-lg, 12px);
+    --font: var(--font-sans, ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif);
+    --mono: var(--font-mono, ui-monospace, "SF Mono", Menlo, monospace);
+    color-scheme: light;
+  }
+  :root.dark {
+    --ink: var(--color-text-primary, #ececea);
+    --sub: var(--color-text-secondary, #a8adb5);
+    --faint: var(--color-text-tertiary, #7b818b);
+    --line: var(--color-border-secondary, rgba(255, 255, 255, 0.12));
+    --panel: var(--color-background-secondary, #22252a);
+    --card: var(--color-background-primary, #1a1c20);
+    --danger: var(--color-text-danger, #f97066);
+    --accent: #3ccf6e;
+    --busy: #6c9cf0;
+    --warn: #f5b335;
+    color-scheme: dark;
+  }
+  * { box-sizing: border-box; }
+  .msg[hidden], .cam[hidden] { display: none; }
+  html, body { margin: 0; background: transparent; color: var(--ink); font: 13px/1.45 var(--font); }
+  .top { display: flex; align-items: center; gap: 8px; margin-bottom: 10px; }
+  .top h1 { flex: 1; margin: 0; font-size: 14px; font-weight: var(--font-weight-semibold, 600); }
+  .top .when { color: var(--faint); font-variant-numeric: tabular-nums; }
+  label.auto { display: flex; align-items: center; gap: 4px; color: var(--sub); cursor: pointer; }
+  button {
+    font: 12px var(--font); padding: 4px 10px; border-radius: 8px; border: 1px solid var(--line);
+    background: var(--card); color: var(--ink); cursor: pointer;
+  }
+  button:disabled { opacity: 0.5; cursor: default; }
+  button:hover:not(:disabled) { border-color: var(--sub); }
+  .grid { display: grid; gap: 10px; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); }
+  .card { border: 1px solid var(--line); border-radius: var(--radius); background: var(--card); padding: 12px; display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+  .head { display: flex; align-items: baseline; gap: 8px; }
+  .head b { font-size: 14px; }
+  .head .model { color: var(--sub); flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .pill { font-size: 11px; font-weight: 600; padding: 1px 8px; border-radius: 999px; background: var(--panel); color: var(--sub); white-space: nowrap; }
+  .pill.printing { background: color-mix(in srgb, var(--busy) 16%, transparent); color: var(--busy); }
+  .pill.paused { background: color-mix(in srgb, var(--warn) 18%, transparent); color: var(--warn); }
+  .pill.done { background: color-mix(in srgb, var(--accent) 16%, transparent); color: var(--accent); }
+  .pill.error { background: color-mix(in srgb, var(--danger) 14%, transparent); color: var(--danger); }
+  .job { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .stage { color: var(--sub); }
+  .bar { height: 6px; border-radius: 3px; background: var(--panel); overflow: hidden; }
+  .bar i { display: block; height: 100%; background: var(--busy); border-radius: 3px; transition: width 0.4s; }
+  .row { display: flex; justify-content: space-between; gap: 8px; color: var(--sub); font-variant-numeric: tabular-nums; }
+  .temps { display: flex; flex-wrap: wrap; gap: 4px 12px; font-variant-numeric: tabular-nums; }
+  .temps span { color: var(--sub); }
+  .temps b { color: var(--ink); font-weight: 500; }
+  .spools { display: flex; flex-wrap: wrap; gap: 6px; }
+  .spool { display: flex; align-items: center; gap: 5px; padding: 2px 7px 2px 3px; border: 1px solid var(--line); border-radius: 999px; font-size: 11.5px; max-width: 100%; }
+  .spool.active { border-color: var(--busy); box-shadow: 0 0 0 1px var(--busy) inset; }
+  .swatch { width: 14px; height: 14px; border-radius: 50%; border: 1px solid var(--line); flex: none; }
+  .spool .rest { color: var(--faint); }
+  .errors { color: var(--danger); background: color-mix(in srgb, var(--danger) 8%, transparent); border-radius: 8px; padding: 6px 8px; font-family: var(--mono); font-size: 11.5px; }
+  .note { color: var(--faint); font-size: 12px; overflow-wrap: anywhere; }
+  .actions { display: flex; flex-wrap: wrap; gap: 6px; }
+  .cam { position: relative; border-radius: 8px; overflow: hidden; background: var(--panel); }
+  .cam img { display: block; width: 100%; height: auto; }
+  .cam span { position: absolute; left: 6px; bottom: 6px; font-size: 11px; padding: 1px 6px; border-radius: 6px; background: rgba(0,0,0,.55); color: #fff; }
+  .msg { color: var(--sub); padding: 16px; text-align: center; border: 1px dashed var(--line); border-radius: var(--radius); }
+  .msg.err { color: var(--danger); text-align: left; white-space: pre-wrap; }
+</style>
+</head>
+<body>
+<div class="top">
+  <h1 id="title">Printers</h1>
+  <span class="when" id="when"></span>
+  <label class="auto"><input type="checkbox" id="auto" /> every 15 s</label>
+  <button type="button" id="refresh">Refresh</button>
+</div>
+<div id="message" class="msg">Waiting for the printers…</div>
+<div class="grid" id="grid"></div>
+<script type="module">/*__DASHBOARD_SCRIPT__*/</script>
+</body>
+</html>

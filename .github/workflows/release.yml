@@ -1,0 +1,198 @@
+# Publishes every GitHub release to npm and then to the MCP Registry, and attaches the MCPB bundle
+# (bambulab-mcp-X.Y.Z.mcpb, one-click install in Claude Desktop) to the release.
+# No stored tokens: npm Trusted Publishing and the MCP Registry both accept GitHub's OIDC identity.
+# One-time setup on npmjs.com: package settings → Trusted Publisher → GitHub Actions with
+# repository JohnnyTheTank/bambulab-mcp, workflow release.yml, environment release.
+name: Release
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Check everything but publish nothing"
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.event.release.tag_name || github.ref }}
+  cancel-in-progress: false
+
+env:
+  PACKAGE: bambulab-mcp
+  SERVER_NAME: io.github.JohnnyTheTank/bambulab-mcp
+  DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run }}
+  MCP_PUBLISHER_VERSION: 1.8.21
+  MCP_PUBLISHER_SHA256: ca2e5b24e8fc2718be4bb58ab086b39b7d60c79840c24b2057bc3f36d6ab2a59
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+      - name: Versions match the release
+        id: version
+        env:
+          TAG: ${{ github.event.release.tag_name }}
+        run: |
+          version=$(node -p 'require("./package.json").version')
+          server=$(node -p 'require("./server.json").version')
+          pkg=$(node -p 'require("./server.json").packages[0].version')
+          manifest=$(node -p 'require("./manifest.json").version')
+          tag=${TAG:-v$version}
+          echo "tag $tag, package.json $version, server.json $server / $pkg, manifest.json $manifest"
+          if [ "$tag" != "v$version" ] || [ "$server" != "$version" ] || [ "$pkg" != "$version" ] \
+            || [ "$manifest" != "$version" ]; then
+            echo "::error::Release tag, package.json, server.json and manifest.json must all carry the same version."
+            exit 1
+          fi
+          if ! grep -q "^## $version " CHANGELOG.md; then
+            echo "::error::CHANGELOG.md has no section '## $version'."
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+      - run: npm ci
+      - run: npm run lint
+      - run: npm run typecheck
+      - run: npm run build
+      - run: npm test
+      # The package is packed once, from the commit that passed the checks above; the npm job
+      # publishes exactly this file, without a checkout or an install of its own.
+      - name: Pack the npm package
+        run: |
+          mkdir -p "$RUNNER_TEMP/package"
+          npm pack --pack-destination "$RUNNER_TEMP/package"
+          file="$RUNNER_TEMP/package/$PACKAGE-${{ steps.version.outputs.version }}.tgz"
+          tar -tzf "$file" | grep -qx 'package/dist/index.js'
+          tar -tzf "$file" | grep -qx 'package/dist/dashboard.html'
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: npm-package
+          path: ${{ runner.temp }}/package/*.tgz
+          if-no-files-found: error
+          retention-days: 7
+
+  mcpb:
+    needs: verify
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write # attach the bundle to the GitHub release
+    env:
+      VERSION: ${{ needs.verify.outputs.version }}
+      TAG: ${{ github.event.release.tag_name }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+      - run: npm ci
+      - name: Build the MCPB bundle
+        run: |
+          npm run bundle
+          test -f "build/$PACKAGE-$VERSION.mcpb"
+      - name: Attach it to the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          file="build/$PACKAGE-$VERSION.mcpb"
+          if [ "$DRY_RUN" = "true" ] || [ -z "$TAG" ]; then
+            ls -l "$file"
+            echo "Dry run: not attached."
+          else
+            gh release upload "$TAG" "$file" --clobber --repo "$GITHUB_REPOSITORY"
+          fi
+
+  npm:
+    needs: verify
+    # Publishing happens for a release, or for a manual run on main; never from another branch.
+    if: github.event_name == 'release' || github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    environment: release
+    permissions:
+      contents: read
+      id-token: write # npm Trusted Publishing (OIDC) and provenance
+    env:
+      VERSION: ${{ needs.verify.outputs.version }}
+    steps:
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          registry-url: https://registry.npmjs.org
+      - name: npm supports Trusted Publishing
+        run: |
+          npm --version
+          node -e 'const [a,b,c]=process.argv[1].split(".").map(Number); process.exit(a>11||(a===11&&(b>5||(b===5&&c>=1)))?0:1)' "$(npm --version)" \
+            || { echo "::error::npm >= 11.5.1 is needed for Trusted Publishing."; exit 1; }
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: npm-package
+          path: ${{ runner.temp }}/package
+      # No checkout and no npm ci here: this job holds the OIDC token, so it runs no code from the
+      # repository or its dependencies (--ignore-scripts), only publishes the file the verify job packed.
+      - name: Publish to npm
+        run: |
+          file="$RUNNER_TEMP/package/$PACKAGE-$VERSION.tgz"
+          tar -tzf "$file"
+          if [ "$DRY_RUN" = "true" ]; then
+            echo "Dry run: not published."
+          elif npm view "$PACKAGE@$VERSION" version >/dev/null 2>&1; then
+            echo "$PACKAGE@$VERSION is already on npm; skipping."
+          else
+            npm publish "$file" --ignore-scripts
+          fi
+
+  registry:
+    needs: [verify, npm]
+    if: github.event_name == 'release' || github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write # MCP Registry login via GitHub OIDC
+    env:
+      VERSION: ${{ needs.verify.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install mcp-publisher (checksum-verified)
+        run: |
+          file=mcp-publisher_linux_amd64.tar.gz
+          curl -fsSL -o "$file" \
+            "https://github.com/modelcontextprotocol/registry/releases/download/v${MCP_PUBLISHER_VERSION}/$file"
+          echo "${MCP_PUBLISHER_SHA256}  $file" | sha256sum -c -
+          tar -xzf "$file" mcp-publisher
+          ./mcp-publisher --version
+      - run: ./mcp-publisher validate
+      - name: Wait until npm serves the new version
+        if: env.DRY_RUN != 'true'
+        run: |
+          for i in $(seq 1 40); do
+            if curl -fsS -o /dev/null "https://registry.npmjs.org/$PACKAGE/$VERSION"; then
+              echo "npm serves $PACKAGE@$VERSION"; exit 0
+            fi
+            echo "waiting for npm ($i/40)…"; sleep 15
+          done
+          echo "::error::npm does not serve $PACKAGE@$VERSION after 10 minutes."; exit 1
+      - name: Publish to the MCP Registry
+        if: env.DRY_RUN != 'true'
+        run: |
+          name=$(node -p 'encodeURIComponent(process.argv[1])' "$SERVER_NAME")
+          if curl -fsS -o /dev/null "https://registry.modelcontextprotocol.io/v0/servers/$name/versions/$VERSION"; then
+            echo "$SERVER_NAME $VERSION is already in the MCP Registry; skipping."
+            exit 0
+          fi
+          ./mcp-publisher login github-oidc
+          ./mcp-publisher publish

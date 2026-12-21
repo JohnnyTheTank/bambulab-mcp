@@ -1,18 +1,89 @@
 {
-  "name": "bambu-status-mcp",
+  "name": "bambulab-mcp",
   "version": "1.0.0",
-  "description": "Status, camera, SD card file list, chamber light and slicing for several Bambu Lab printers (MCP server, stdio)",
-  "private": true,
+  "description": "MCP server for Bambu Lab 3D printers on your LAN and Bambu Studio: live status, camera, SD card, chamber light, slicing and 3MF inspection, with print control behind an explicit opt-in",
   "type": "module",
-  "main": "server.js",
+  "license": "MIT",
+  "author": "Jonathan Hornung (https://github.com/JohnnyTheTank)",
+  "homepage": "https://github.com/JohnnyTheTank/bambulab-mcp#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/JohnnyTheTank/bambulab-mcp.git"
+  },
+  "bugs": {
+    "url": "https://github.com/JohnnyTheTank/bambulab-mcp/issues"
+  },
+  "keywords": [
+    "mcp",
+    "model-context-protocol",
+    "mcp-server",
+    "bambu-lab",
+    "bambu-studio",
+    "3d-printing",
+    "3d-printer",
+    "slicer",
+    "3mf",
+    "a1",
+    "a1-mini",
+    "p1s",
+    "x1c",
+    "h2d",
+    "mqtt",
+    "claude",
+    "cursor",
+    "vscode",
+    "codex",
+    "ai",
+    "llm"
+  ],
+  "mcpName": "io.github.JohnnyTheTank/bambulab-mcp",
+  "engines": {
+    "node": ">=22"
+  },
+  "bin": {
+    "bambulab-mcp": "dist/index.js"
+  },
+  "files": [
+    "dist",
+    "README.md",
+    "LICENSE"
+  ],
   "scripts": {
-    "start": "node server.js",
-    "test": "node smoke.mjs"
+    "build": "tsup && tsx scripts/build-dashboard.ts dist/dashboard.html",
+    "bundle": "tsx scripts/bundle.ts",
+    "dev": "tsx src/index.ts",
+    "start": "node dist/index.js",
+    "typecheck": "tsc --noEmit && tsc --noEmit -p dashboard",
+    "lint": "biome check .",
+    "format": "biome check --write .",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "inspect": "npx @modelcontextprotocol/inspector node dist/index.js",
+    "prepublishOnly": "npm run lint && npm run typecheck && npm test && npm run build"
   },
   "dependencies": {
-    "@modelcontextprotocol/sdk": "^1.32.2",
+    "@modelcontextprotocol/server": "^2.5.0",
     "basic-ftp": "^6.2.6",
+    "fflate": "^0.8.2",
     "mqtt": "^5.17.0",
     "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@anthropic-ai/mcpb": "^2.1.2",
+    "@biomejs/biome": "^2.6.9",
+    "@modelcontextprotocol/client": "^2.5.0",
+    "@modelcontextprotocol/ext-apps": "^2.0.4",
+    "@types/node": "^26.6.11",
+    "esbuild": "^0.28.2",
+    "tsup": "^9.0.0",
+    "tsx": "^4.23.15",
+    "typescript": "^7.0.2",
+    "vitest": "^5.1.2"
+  },
+  "overrides": {
+    "@anthropic-ai/mcpb": {
+      "zod": "$zod"
+    },
+    "tmp": "^0.2.6"
   }
 }
