@@ -30,7 +30,11 @@ await client.connect(clientSide);
 if (tool === "--list") {
   for (const t of (await client.listTools()).tools) console.log(`${t.name}: ${t.description}`);
 } else {
-  const res = await client.callTool({ name: tool, arguments: args });
+  // Slicing and wait_for_print take longer than the client's default limit of one minute.
+  const res = await client.callTool(
+    { name: tool, arguments: args },
+    { timeout: 65 * 60_000, onprogress: (p) => console.error(p.message ?? `${p.progress}/${p.total}`) },
+  );
   let n = 0;
   for (const block of (res.content ?? []) as {
     type: string;
