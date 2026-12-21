@@ -178,6 +178,11 @@ export async function runSetupCheck(config: Config, deps: SetupDeps = {}): Promi
   lines.push(
     `Uploading and starting prints: ${config.allowPrint ? "on (BAMBU_ALLOW_PRINT)" : "off; BAMBU_ALLOW_PRINT=true allows upload_file and start_print"}.`,
   );
+  data.require_dialog = config.requireDialog;
+  if (config.requireDialog)
+    lines.push(
+      "Stopping, deleting and starting need a confirmation dialog of the client (BAMBU_REQUIRE_DIALOG).",
+    );
   if (!deps.probe && printers) hints.push("probe_printers: true also checks that every printer answers.");
 
   data.ok = problems.length === 0;

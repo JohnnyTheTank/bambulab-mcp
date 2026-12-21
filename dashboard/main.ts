@@ -37,6 +37,8 @@ interface Status {
   chamber_c?: number;
   nozzle?: string;
   filaments?: Filament[];
+  ams?: { unit: string; humidity_percent?: number; humidity_level?: number; temp_c?: number }[];
+  nozzles?: { side: string; temp_c?: { now: number; target: number } }[];
   errors?: string[];
   light?: string;
 }
@@ -150,7 +152,9 @@ function card(s: PrinterState): HTMLElement {
       "div",
       "temps",
       undefined,
-      temp("Nozzle", st.nozzle_c),
+      ...(st.nozzles?.length
+        ? st.nozzles.map((n) => temp(n.side === "left" ? "Left nozzle" : "Right nozzle", n.temp_c))
+        : [temp("Nozzle", st.nozzle_c)]),
       temp("Bed", st.bed_c),
       st.chamber_c
         ? el("span", undefined, "Chamber ", el("b", undefined, `${Math.round(st.chamber_c)}°`))
@@ -174,6 +178,20 @@ function card(s: PrinterState): HTMLElement {
         spools.append(chip);
       }
       c.append(spools);
+    }
+    if (st.ams?.length) {
+      const units = st.ams.map((u) =>
+        [
+          u.unit,
+          u.humidity_percent !== undefined
+            ? `${u.humidity_percent} % humidity`
+            : u.humidity_level !== undefined && `dryness ${u.humidity_level}/5`,
+          u.temp_c !== undefined && `${u.temp_c}°`,
+        ]
+          .filter(Boolean)
+          .join(" · "),
+      );
+      c.append(el("div", "ams", units.join("\n")));
     }
     if (st.errors?.length) c.append(el("div", "errors", st.errors.join("\n")));
     if (st.note) c.append(el("div", "note", st.note));

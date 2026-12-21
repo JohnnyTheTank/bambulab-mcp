@@ -29,6 +29,12 @@ export type RawReport = Record<string, unknown> & {
   wifi_signal?: string;
   ams?: { ams?: AmsUnit[]; tray_now?: string | number };
   vt_tray?: Tray;
+  /** Newer printers (H2 series): one entry per hotend. Field names from the community's notes. */
+  device?: {
+    extruder?: { info?: { id?: number; temp?: number }[]; state?: number };
+    nozzle?: { info?: { id?: number; diameter?: number | string; type?: string }[] };
+  };
+  gcode_file?: string;
 };
 
 export interface Tray {
@@ -42,7 +48,10 @@ export interface Tray {
 }
 export interface AmsUnit {
   id: string | number;
+  /** 1 (wet) to 5 (dry). */
   humidity?: string;
+  /** Relative humidity in percent; AMS 2 Pro, AMS HT and newer firmware. */
+  humidity_raw?: string;
   temp?: string;
   tray?: Tray[];
 }
@@ -136,6 +145,112 @@ export function externalSpool(report: RawReport): Tray | undefined {
   return !hasAms || String(report.ams?.tray_now) === String(spool.id) ? spool : undefined;
 }
 
+/**
+ * The number a printer uses for a slot everywhere (tray_now, ams_mapping): 0–15 for up to four AMS
+ * units with four slots, the unit's own id (128 and up) for the single-slot AMS HT.
+ */
+export function slotId(unit: string | number, tray: string | number): number {
+  return Number(unit) >= 128 ? Number(unit) : Number(unit) * 4 + Number(tray);
+}
+
+/** "AMS 1 slot 2", "AMS HT 1", "external spool" */
+export function slotName(id: number): string {
+  if (id >= 254) return "external spool";
+  if (id >= 128) return `AMS HT ${id - 127}`;
+  return `AMS ${Math.floor(id / 4) + 1} slot ${(id % 4) + 1}`;
+}
+
+export interface LoadedSpool {
+  id: number;
+  type: string;
+  /** Bambu's filament id, e.g. "GFA00"; missing for spools set by hand without a preset. */
+  filamentId?: string;
+  /** "#RRGGBB" */
+  color?: string;
+  active: boolean;
+}
+
+const hexColor = (raw: unknown) =>
+  typeof raw === "string" && /^[0-9a-f]{6}/i.test(raw) ? `#${raw.slice(0, 6).toUpperCase()}` : undefined;
+
+/** Every spool the printer knows the material of: the AMS slots, then the external one. */
+export function loadedSpools(report: RawReport): LoadedSpool[] {
+  const now = String(report.ams?.tray_now ?? "");
+  const spools: LoadedSpool[] = [];
+  const add = (tray: Tray, id: number) => {
+    if (!tray.tray_type) return;
+    const color = hexColor(tray.tray_color);
+    spools.push({
+      id,
+      type: tray.tray_type,
+      ...(tray.tray_info_idx ? { filamentId: tray.tray_info_idx } : {}),
+      ...(color ? { color } : {}),
+      active: now === String(id),
+    });
+  };
+  for (const unit of report.ams?.ams ?? [])
+    for (const tray of unit.tray ?? []) add(tray, slotId(unit.id, tray.id ?? 0));
+  const external = externalSpool(report);
+  if (external) add(external, 254);
+  return spools;
+}
+
+/** The hotends of a printer with more than one; empty for all others. */
+export function hotends(report: RawReport): NozzleStatus[] {
+  const heads = report.device?.extruder?.info ?? [];
+  if (!Array.isArray(heads) || heads.length < 2) return [];
+  const nozzles = report.device?.nozzle?.info ?? [];
+  const active = (Number(report.device?.extruder?.state ?? 0) >> 4) & 0xf;
+  return heads.map((head) => {
+    const id = Number(head.id ?? 0);
+    const nozzle = nozzles.find((n) => Number(n.id) === id);
+    const packed = Number(head.temp ?? 0);
+    const out: NozzleStatus = { side: id === 0 ? "right" : "left" };
+    if (Number(nozzle?.diameter) > 0) out.diameter_mm = Number(nozzle!.diameter);
+    // Current and target temperature share one number: low and high 16 bits.
+    if (packed > 0) out.temp_c = { now: packed & 0xffff, target: packed >>> 16 };
+    if (id === active) out.active = true;
+    return out;
+  });
+}
+
+export interface NozzleStatus {
+  side: "left" | "right";
+  diameter_mm?: number;
+  temp_c?: { now: number; target: number };
+  active?: true;
+}
+
+export interface AmsStatus {
+  unit: string;
+  humidity_percent?: number;
+  /** 1 (wet) to 5 (dry), the printer's own scale. */
+  humidity_level?: number;
+  temp_c?: number;
+}
+
+/** Humidity and temperature per AMS. The AMS lite has no sensors and reports a temperature of 0. */
+export function amsStatus(report: RawReport): AmsStatus[] {
+  const out: AmsStatus[] = [];
+  for (const unit of report.ams?.ams ?? []) {
+    const temp = Number(unit.temp);
+    const percent = Number(unit.humidity_raw);
+    const level = Number(unit.humidity);
+    if (!(temp > 0)) continue;
+    const id = Number(unit.id);
+    out.push({
+      unit: id >= 128 ? `AMS HT ${id - 127}` : `AMS ${id + 1}`,
+      ...(percent > 0 ? { humidity_percent: percent } : {}),
+      ...(level >= 1 && level <= 5 ? { humidity_level: level } : {}),
+      temp_c: Math.round(temp * 10) / 10,
+    });
+  }
+  return out;
+}
+
+/** Looks up what an error code means; undefined when it is not known (src/studio/hms.ts). */
+export type ErrorText = (kind: "hms" | "print", code: string) => string | undefined;
+
 export interface StatusSummary {
   state: string;
   note?: string;
@@ -151,8 +266,11 @@ export interface StatusSummary {
   bed_c?: { now: number; target: number };
   chamber_c?: number;
   nozzle?: string;
+  /** Printers with two hotends (H2D). */
+  nozzles?: NozzleStatus[];
   fans_percent?: { part?: number; aux?: number; chamber?: number };
   filaments?: FilamentEntry[];
+  ams?: AmsStatus[];
   errors?: string[];
   light?: string;
   wifi?: string;
@@ -161,7 +279,12 @@ export interface StatusSummary {
 /** Local time as "2026-12-21 20:15". */
 const localMinute = (d: Date) => d.toLocaleString("sv-SE").slice(0, 16);
 
-export function summarizeReport(r: RawReport, partial: boolean, now = new Date()): StatusSummary {
+export function summarizeReport(
+  r: RawReport,
+  partial: boolean,
+  now = new Date(),
+  explain: ErrorText = () => undefined,
+): StatusSummary {
   const out: StatusSummary = { state: typeof r.gcode_state === "string" ? r.gcode_state : "UNKNOWN" };
   const active = ACTIVE_STATES.has(out.state);
   if (partial) out.note = "The printer sent no full report in time; fields may be missing.";
@@ -197,22 +320,26 @@ export function summarizeReport(r: RawReport, partial: boolean, now = new Date()
   const activeTray = r.ams?.tray_now;
   for (const unit of r.ams?.ams ?? []) {
     for (const tray of unit.tray ?? []) {
-      const globalId = Number(unit.id) * 4 + Number(tray.id);
-      const entry = filament(
-        { ...tray, id: globalId },
-        `AMS ${Number(unit.id) + 1} slot ${Number(tray.id) + 1}`,
-        activeTray,
-      );
+      const id = slotId(unit.id, tray.id ?? 0);
+      const entry = filament({ ...tray, id }, slotName(id), activeTray);
       if (entry) filaments.push(entry);
     }
   }
   const external = filament(externalSpool(r), "external spool", activeTray);
   if (external) filaments.push(external);
   if (filaments.length > 0) out.filaments = filaments;
+  const units = amsStatus(r);
+  if (units.length > 0) out.ams = units;
+  const heads = hotends(r);
+  if (heads.length > 0) out.nozzles = heads;
 
   const errors: string[] = [];
-  if (Number(r.print_error) > 0) errors.push(`print error ${code8(Number(r.print_error))}`);
-  for (const h of r.hms ?? []) errors.push(`HMS ${code8(Number(h.attr))}-${code8(Number(h.code))}`);
+  const describe = (kind: "hms" | "print", label: string, code: string) => {
+    const text = explain(kind, code);
+    errors.push(`${label} ${code}${text ? `: ${text}` : ""}`);
+  };
+  if (Number(r.print_error) > 0) describe("print", "print error", code8(Number(r.print_error)));
+  for (const h of r.hms ?? []) describe("hms", "HMS", `${code8(Number(h.attr))}-${code8(Number(h.code))}`);
   if (errors.length > 0) out.errors = errors;
 
   const lamp = (r.lights_report ?? []).find((l) => l.node === "chamber_light");
@@ -231,6 +358,15 @@ export function statusLine(name: string, s: StatusSummary): string {
   if (s.layer) parts.push(`layer ${s.layer}`);
   if (s.remaining_min !== undefined) parts.push(`${s.remaining_min} min left (done ~${s.finishes_at})`);
   if (s.nozzle_c) parts.push(`nozzle ${s.nozzle_c.now}/${s.nozzle_c.target} °C`);
+  if (s.nozzles)
+    parts.push(
+      s.nozzles
+        .map(
+          (n) =>
+            `${n.side} nozzle${n.diameter_mm ? ` ${n.diameter_mm} mm` : ""}${n.temp_c ? ` ${n.temp_c.now}/${n.temp_c.target} °C` : ""}`,
+        )
+        .join(", "),
+    );
   if (s.bed_c) parts.push(`bed ${s.bed_c.now}/${s.bed_c.target} °C`);
   if (s.errors?.length) parts.push(`errors: ${s.errors.join(", ")}`);
   return parts.join(", ");
@@ -240,24 +376,20 @@ export interface SlicingFacts {
   nozzle?: number;
   nozzleType?: string;
   loadedFilamentId?: string;
+  /** Two hotends with different diameters: Bambu Studio's presets expect the same on both. */
+  mixedNozzles?: number[];
 }
 
 /** What slicing needs from a report: the nozzle and the id of the spool the printer would print with. */
 export function slicingFacts(report: RawReport): SlicingFacts {
-  const spools: { id: string; filamentId?: string }[] = [];
-  for (const unit of report.ams?.ams ?? []) {
-    for (const tray of unit.tray ?? []) {
-      if (tray.tray_type)
-        spools.push({ id: String(Number(unit.id) * 4 + Number(tray.id)), filamentId: tray.tray_info_idx });
-    }
-  }
-  const external = externalSpool(report);
-  if (external?.tray_type) spools.push({ id: String(external.id), filamentId: external.tray_info_idx });
-  const active = spools.find((spool) => spool.id === String(report.ams?.tray_now));
-  const loaded = active ?? (spools.length === 1 ? spools[0] : undefined);
+  const spools = loadedSpools(report);
+  const loaded = spools.find((spool) => spool.active) ?? (spools.length === 1 ? spools[0] : undefined);
+  const heads = hotends(report);
+  const diameters = [...new Set(heads.map((h) => h.diameter_mm).filter(Boolean))];
   return {
-    nozzle: Number(report.nozzle_diameter) || undefined,
+    nozzle: Number(report.nozzle_diameter) || diameters[0] || undefined,
     nozzleType: typeof report.nozzle_type === "string" ? report.nozzle_type : undefined,
-    loadedFilamentId: loaded?.filamentId || undefined,
+    loadedFilamentId: loaded?.filamentId,
+    ...(diameters.length > 1 ? { mixedNozzles: diameters as number[] } : {}),
   };
 }

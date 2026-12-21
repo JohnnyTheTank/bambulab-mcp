@@ -25,6 +25,7 @@ Environment:
   BAMBU_FFMPEG_PATH         ffmpeg for the RTSP cameras of X1, H2 and P2 printers (default: ffmpeg)
   BAMBU_ALLOW_CONTROL       true: pause, resume, stop, speed, fans, deleting files on the SD card
   BAMBU_ALLOW_PRINT         true: uploading files and starting prints
+  BAMBU_REQUIRE_DIALOG      true: stop, delete and start only after a dialog of the client
 
 See https://github.com/JohnnyTheTank/bambulab-mcp-v2`;
 

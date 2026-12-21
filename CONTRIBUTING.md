@@ -32,7 +32,7 @@ npx tsx scripts/dashboard-preview.ts
 ```bash
 npm run lint
 npm run typecheck
-npm test
+npm test             # with Bambu Studio installed also a smoke test with the real one
 ```
 
 The rules the code follows are in [CLAUDE.md](CLAUDE.md): it is written for coding agents but is the best map of the project for people too. The most important ones:
@@ -47,4 +47,4 @@ The rules the code follows are in [CLAUDE.md](CLAUDE.md): it is written for codi
 
 - **Your printer**: a report of `check_setup`, `camera_snapshot` and `printer_status` on a model not yet tested (see the README's Limits).
 - **Windows and Linux**: `open_in_bambu_studio` and the Bambu Studio search are implemented there but not verified.
-- **HMS codes**: more readable texts for error codes the printers report.
+- **H2D and other printers with several nozzles**: a `printer_status` with `full: true`, and what `start_print` has to send there.

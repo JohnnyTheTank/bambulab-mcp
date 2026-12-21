@@ -7,11 +7,12 @@
  * the command line. The result is completed afterwards so Bambu Studio's window keeps its settings.
  */
 import { execFile } from "node:child_process";
-import { existsSync } from "node:fs";
+import { constants, existsSync } from "node:fs";
 import { copyFile, mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { UserError } from "../errors.js";
+import type { LoadedSpool } from "../printer/status.js";
 import { PLATES, type Plate } from "../printers.js";
 import { patchArchive, readArchive } from "./archive.js";
 import { METADATA_KEYS, type PresetLibrary } from "./presets.js";
@@ -142,16 +143,26 @@ export interface SliceJob {
   file: string;
   /** Process preset or layer height. */
   process?: string;
-  /** Filament preset, family or material. */
-  filament?: string;
+  /** Filament presets, families or materials: filament 1, 2, … of the print. Default: the loaded one. */
+  filaments?: string[];
+  /** Which of `filaments` prints `file`; only for models without their own assignment. Default 1. */
+  fileFilament?: number;
+  /** Further models for the same plate, each with the number of its filament. */
+  moreFiles?: { file: string; filament?: number }[];
+  /** Joins all files into one object, each part where it was modelled. */
+  assemble?: boolean;
   /** The id the printer reports for its loaded spool. */
   loadedFilamentId?: string;
+  /** Loaded spools, for the colours of the filaments. */
+  spools?: LoadedSpool[];
   plate?: string;
   /** Process or filament settings to change. */
   settings?: Record<string, SettingValue>;
   autoOrient?: boolean;
   /** Where to write the sliced file; default next to the model. */
   output?: string;
+  /** Replace an existing output file. */
+  overwrite?: boolean;
 }
 
 export interface SliceSummary {
@@ -160,6 +171,8 @@ export interface SliceSummary {
   process: string;
   filament: string;
   filament_source: string;
+  /** All filament presets, when the print was given more than one. */
+  filaments?: string[];
   plate: string;
   changed_settings?: Record<string, string>;
   print_time?: string;
@@ -197,14 +210,107 @@ export function defaultOutput(file: string, printerName: string): string {
   return path.join(path.dirname(file), `${path.basename(file, ext)}-${printerName}.gcode.3mf`);
 }
 
+/** Bambu's own limit: four AMS units with four slots. */
+export const MAX_FILAMENTS = 16;
+/** For filaments no loaded spool gives a colour: distinct ones, Bambu green first. */
+const COLORS = ["#00AE42", "#F55A74", "#2850E0", "#FFC72C", "#8E9089", "#9B59B6", "#FF6A13", "#000000"];
+
+/**
+ * The colour per filament: the one the project was designed with, else that of a loaded spool with the
+ * same filament (each spool used once), else a distinct one. start_print picks AMS slots by it.
+ */
+export function filamentColors(
+  ids: (string | undefined)[],
+  spools: LoadedSpool[] = [],
+  project: string[] = [],
+): string[] {
+  const free = [...spools].sort((a, b) => Number(b.active) - Number(a.active));
+  const fallback = [...COLORS];
+  return ids.map((id, i) => {
+    if (/^#[0-9a-f]{6}/i.test(project[i] ?? "")) return project[i]!.slice(0, 7);
+    const at = id ? free.findIndex((s) => s.filamentId === id && s.color) : -1;
+    if (at >= 0) return free.splice(at, 1)[0]!.color!;
+    return fallback.shift() ?? "#FFFFFF";
+  });
+}
+
+/** The filament colours of a 3MF that Bambu Studio saved; empty for every other model. */
+async function projectColors(file: string): Promise<string[]> {
+  if (!/\.3mf$/i.test(file)) return [];
+  try {
+    const entries = await readArchive(file, (n) => n === PROJECT_SETTINGS);
+    const settings = JSON.parse(new TextDecoder().decode(entries[PROJECT_SETTINGS]));
+    return ([] as unknown[]).concat(settings.filament_colour ?? []).map(String);
+  } catch {
+    return []; // No project settings, or not a ZIP file: slicing reports the latter.
+  }
+}
+
+const exists = (file: string) =>
+  stat(file).then(
+    () => true,
+    () => false,
+  );
+
+/** "part-a1.gcode.3mf" → "part-a1-2.gcode.3mf" */
+const numbered = (output: string, n: number) =>
+  n < 2 ? output : output.replace(/\.gcode\.3mf$/i, (ext) => `-${n}${ext}`);
+
+/**
+ * Puts the result in its place without replacing a file: a given name that is taken is an error,
+ * the default name gets a number.
+ */
+async function placeOutput(sliced: string, output: string, job: SliceJob): Promise<string> {
+  if (job.overwrite) {
+    await copyFile(sliced, output);
+    return output;
+  }
+  for (let n = 1; n < 1000; n++) {
+    const target = numbered(output, n);
+    try {
+      await copyFile(sliced, target, constants.COPYFILE_EXCL);
+      return target;
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code !== "EEXIST") throw e;
+      if (job.output) throw taken(output);
+    }
+  }
+  throw taken(output);
+}
+
+const taken = (output: string) =>
+  new UserError(
+    `${output} exists already. Choose another \`output\`, or pass overwrite: true to replace it.`,
+  );
+
 export async function slice(job: SliceJob, deps: SliceDeps): Promise<SliceSummary> {
   const { presets: lib } = deps;
-  await checkModelFile(job.file);
+  const files = [{ file: job.file, filament: job.fileFilament }, ...(job.moreFiles ?? [])];
+  for (const { file } of files) await checkModelFile(file);
+  if (files.length > 1 && files.some(({ file }) => /\.3mf$/i.test(file)))
+    throw new UserError(
+      "more_files combines STL, STEP and OBJ models. A 3MF is a plate of its own: slice it alone.",
+    );
+  const output = path.resolve(job.output ?? defaultOutput(job.file, job.printerName));
+  if (!/\.gcode\.3mf$/i.test(output)) throw new UserError('The output file has to end in ".gcode.3mf".');
+  if (job.output && !job.overwrite && (await exists(output))) throw taken(output);
 
   const machineName = lib.machinePreset(job.model, job.nozzle);
   const machine = lib.flatten(machineName);
   const processName = lib.processPreset(job.process, machineName, machine);
-  const filament = lib.filamentPreset(job.filament, job.loadedFilamentId, machineName, machine);
+  const wantedFilaments = job.filaments?.length ? job.filaments : [undefined];
+  if (wantedFilaments.length > MAX_FILAMENTS)
+    throw new UserError(`At most ${MAX_FILAMENTS} filaments per print.`);
+  const filaments = wantedFilaments.map((wanted) =>
+    lib.filamentPreset(wanted, job.loadedFilamentId, machineName, machine),
+  );
+  const filament = filaments[0]!;
+  for (const { file, filament: number } of files) {
+    if (number !== undefined && number > filaments.length)
+      throw new UserError(
+        `${path.basename(file)} asks for filament ${number}, but only ${filaments.length} ${filaments.length === 1 ? "is" : "are"} given.`,
+      );
+  }
 
   const machineConfig = lib.forCommandLine(machine, machineName);
   machineConfig.printer_settings_id = machineName;
@@ -230,11 +336,19 @@ export async function slice(job: SliceJob, deps: SliceDeps): Promise<SliceSummar
   }
   processConfig.curr_bed_type = plate;
 
-  const filamentFlat = lib.flatten(filament.name);
-  const filamentConfig = lib.forCommandLine(filamentFlat, filament.name);
-  filamentConfig.filament_settings_id = [filament.name];
-  // No preset sets a colour; Bambu Studio's window takes it from the spool.
-  filamentConfig.filament_colour ??= ["#00AE42"];
+  const filamentFlats = filaments.map((f) => lib.flatten(f.name));
+  const colors = filamentColors(
+    filamentFlats.map((flat) => (typeof flat.filament_id === "string" ? flat.filament_id : undefined)),
+    job.spools,
+    await projectColors(job.file),
+  );
+  const filamentConfigs = filaments.map((f, i) => {
+    const config = lib.forCommandLine(filamentFlats[i]!, f.name);
+    config.filament_settings_id = [f.name];
+    // No preset sets a colour; Bambu Studio's window takes it from the spool.
+    config.filament_colour ??= [colors[i]!];
+    return config;
+  });
 
   // Presets list only what differs from Bambu Studio's built-in defaults, so a key missing from
   // them can still be a real setting. Whether the slicer knew a key is checked after slicing,
@@ -245,8 +359,10 @@ export async function slice(job: SliceJob, deps: SliceDeps): Promise<SliceSummar
     if (METADATA_KEYS.has(key) || /_settings_id$|^compatible_|^curr_bed_type$/.test(key)) {
       throw new UserError(`"${key}" cannot be changed as a setting.`);
     }
-    if (key in filamentFlat && !(key in processFlat)) {
-      filamentConfig[key] = settingValue(value, filamentFlat[key]);
+    if (filamentFlats.some((flat) => key in flat) && !(key in processFlat)) {
+      filamentConfigs.forEach((config, i) => {
+        config[key] = settingValue(value, filamentFlats[i]![key]);
+      });
       changedKeys.filament.push(key);
     } else if (key in machine && !(key in processFlat)) {
       throw new UserError(
@@ -259,8 +375,6 @@ export async function slice(job: SliceJob, deps: SliceDeps): Promise<SliceSummar
     changed[key] = settingText(value);
   }
 
-  const output = path.resolve(job.output ?? defaultOutput(job.file, job.printerName));
-  if (!/\.gcode\.3mf$/i.test(output)) throw new UserError('The output file has to end in ".gcode.3mf".');
   await mkdir(path.dirname(output), { recursive: true });
 
   const work = await mkdtemp(path.join(os.tmpdir(), "bambulab-mcp-v2-slice-"));
@@ -270,25 +384,32 @@ export async function slice(job: SliceJob, deps: SliceDeps): Promise<SliceSummar
       await writeFile(file, JSON.stringify(config, null, 2));
       return file;
     };
+    const filamentFiles: string[] = [];
+    for (const [i, config] of filamentConfigs.entries())
+      filamentFiles.push(await write(`filament_${i + 1}.json`, config));
+    // One filament per input file. A 3MF brings its own assignment, unless the caller names one.
+    const assign = files.some((f) => f.filament !== undefined);
     const args = [
       "--datadir",
       path.join(work, "data"),
       "--load-settings",
       `${await write("machine.json", machineConfig)};${await write("process.json", processConfig)}`,
       "--load-filaments",
-      await write("filament.json", filamentConfig),
+      filamentFiles.join(";"),
+      ...(assign ? ["--load-filament-ids", files.map((f) => f.filament ?? 1).join(",")] : []),
       "--arrange",
       "1",
       "--orient",
       job.autoOrient ? "1" : "0",
       "--ensure-on-bed",
+      ...(job.assemble ? ["--assemble"] : []),
       "--slice",
       "0",
       "--outputdir",
       work,
       "--export-3mf",
       "sliced.gcode.3mf",
-      job.file,
+      ...files.map((f) => f.file),
     ];
     // The command line drops a result.json into its working folder, so it runs in the temporary one.
     const run = await (deps.run ?? runStudio)(deps.bin, args, {
@@ -352,19 +473,35 @@ export async function slice(job: SliceJob, deps: SliceDeps): Promise<SliceSummar
     // Bambu Studio's window opens the file as a project and trusts only the settings listed in
     // different_settings_to_system; it resets every other one to the system preset. The command
     // line leaves that list empty, so brim, speeds or infill were lost as soon as the window sliced
-    // again. One entry each for the process, the filament and the printer.
+    // again. One entry each for the process, every filament and the printer.
     const list = (keys: string[]) =>
       [...new Set(keys)]
         .filter((key) => key in used)
         .sort()
         .join(";");
     const parent = (name: string) => (lib.systemName(name) === name ? "" : lib.systemName(name));
-    used.different_settings_to_system = [
-      list([...changedKeys.process, ...lib.userChanges(processName)]),
-      list([...changedKeys.filament, ...lib.userChanges(filament.name)]),
+    // A project can bring more filaments than were given; those keep what the command line wrote.
+    const names = ([] as unknown[]).concat(used.filament_settings_id ?? filaments.map((f) => f.name));
+    const written = (key: string, i: number) => {
+      const value = ([] as unknown[]).concat(used[key] ?? [])[i];
+      return typeof value === "string" ? value : "";
+    };
+    const already = (i: number) => written("different_settings_to_system", i).split(";").filter(Boolean);
+    used.inherits_group = [
+      parent(processName),
+      ...names.map((_, i) => (filaments[i] ? parent(filaments[i].name) : written("inherits_group", i + 1))),
       "",
     ];
-    used.inherits_group = [parent(processName), parent(filament.name), ""];
+    used.different_settings_to_system = [
+      list([...already(0), ...changedKeys.process, ...lib.userChanges(processName)]),
+      ...names.map((_, i) =>
+        list([
+          ...already(i + 1),
+          ...(filaments[i] ? [...changedKeys.filament, ...lib.userChanges(filaments[i].name)] : []),
+        ]),
+      ),
+      "",
+    ];
     await patchArchive(
       sliced,
       {
@@ -373,15 +510,16 @@ export async function slice(job: SliceJob, deps: SliceDeps): Promise<SliceSummar
       },
       sliced,
     );
-    await copyFile(sliced, output);
+    const placed = await placeOutput(sliced, output, job);
 
     const info = entryText(SLICE_INFO);
     const summary: SliceSummary = {
-      output,
+      output: placed,
       printer: machineName,
       process: processName,
       filament: filament.name,
       filament_source: filament.source,
+      ...(filaments.length > 1 ? { filaments: filaments.map((f) => f.name) } : {}),
       plate,
     };
     if (Object.keys(changed).length > 0) summary.changed_settings = changed;
@@ -393,17 +531,23 @@ export async function slice(job: SliceJob, deps: SliceDeps): Promise<SliceSummar
     }
     const weight = Number(xmlAttribute(info, "weight"));
     if (weight > 0) summary.filament_g = weight;
-    const metres = Number(/<filament [^>]*used_m="([^"]*)"/.exec(info)?.[1]);
-    if (metres > 0) summary.filament_m = metres;
+    // The first plate, like time and weight; every filament of it.
+    const plateInfo = /<plate>[\s\S]*?<\/plate>/.exec(info)?.[0] ?? "";
+    const metres = [...plateInfo.matchAll(/<filament [^>]*used_m="([^"]*)"/g)].reduce(
+      (sum, m) => sum + (Number(m[1]) || 0),
+      0,
+    );
+    if (metres > 0) summary.filament_m = Math.round(metres * 100) / 100;
     // The timelapse note comes with every slice for these printers, also with timelapse off.
     const warnings = [...new Set([...info.matchAll(/<warning msg="([^"]*)"/g)].map((m) => m[1]!))].filter(
       (message) => message !== "not_support_traditional_timelapse",
     );
     const hardness = job.nozzleType ? NOZZLE_HRC[job.nozzleType] : undefined;
-    const needed = Number(first(filamentFlat.required_nozzle_HRC));
-    if (hardness && needed > hardness) {
+    for (const [i, f] of filaments.entries()) {
+      const needed = Number(first(filamentFlats[i]!.required_nozzle_HRC));
+      if (!hardness || !(needed > hardness)) continue;
       warnings.push(
-        `${filament.name} wears a ${job.nozzleType!.replaceAll("_", " ")} nozzle; it is made for a hardened one.`,
+        `${f.name} wears a ${job.nozzleType!.replaceAll("_", " ")} nozzle; it is made for a hardened one.`,
       );
     }
     if (warnings.length > 0) summary.warnings = warnings;

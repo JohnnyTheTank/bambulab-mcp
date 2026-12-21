@@ -8,12 +8,12 @@
     "source": "github"
   },
   "websiteUrl": "https://github.com/JohnnyTheTank/bambulab-mcp-v2",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "packages": [
     {
       "registryType": "npm",
       "identifier": "bambulab-mcp-v2",
-      "version": "1.0.0",
+      "version": "1.1.0",
       "transport": {
         "type": "stdio"
       },
@@ -46,6 +46,16 @@
         {
           "name": "BAMBU_ALLOW_PRINT",
           "description": "true: uploading files to a printer and starting prints (default false)",
+          "isRequired": false
+        },
+        {
+          "name": "BAMBU_REQUIRE_DIALOG",
+          "description": "true: stop, delete and start a print only after a confirmation dialog of the client (default false)",
+          "isRequired": false
+        },
+        {
+          "name": "BAMBU_LEARNINGS_FILE",
+          "description": "Learnings about slicing (default ~/.config/bambulab-mcp-v2/learnings.json)",
           "isRequired": false
         },
         {

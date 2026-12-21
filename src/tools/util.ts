@@ -1,9 +1,18 @@
 /** Shared helpers for tool handlers: environment, results, errors, annotations. */
-import type { CallToolResult, McpServer, ServerContext } from "@modelcontextprotocol/server";
+import {
+  acceptedContent,
+  type CallToolResult,
+  type InputRequiredResult,
+  inputRequired,
+  inputResponse,
+  type McpServer,
+  type ServerContext,
+} from "@modelcontextprotocol/server";
 import * as z from "zod/v4";
 import type { Config } from "../config.js";
 import { explainPrinterError, UserError } from "../errors.js";
 import type { PrinterClient } from "../printer/client.js";
+import type { ErrorText, RawReport } from "../printer/status.js";
 import { getPrinter, PRINTER_NAME, type PrinterEntry } from "../printers.js";
 import type { GuiSystem } from "../studio/gui.js";
 import type { StudioLocation } from "../studio/locate.js";
@@ -19,6 +28,8 @@ export interface ToolEnv {
   studio: () => Promise<StudioLocation>;
   /** Bambu Studio's presets with the user's saved ones; read once per server. */
   presets: () => Promise<PresetLibrary>;
+  /** The lookup for a printer's error codes; knows nothing when the report holds no errors or Bambu Studio is missing. */
+  errorText: (printer: PrinterEntry, report: RawReport) => Promise<ErrorText>;
   /** Starts Bambu Studio's command line; a fake in tests. */
   runStudio?: StudioRunner;
   /** The operating-system side of Bambu Studio's window; a fake in tests. */
@@ -86,8 +97,10 @@ export function toolError(e: unknown): CallToolResult {
 }
 
 /** Wraps a handler so every failure becomes a model-readable `isError` result. */
-export function safe<A>(fn: (args: A, ctx: ServerContext) => Promise<CallToolResult>) {
-  return async (args: A, ctx: ServerContext): Promise<CallToolResult> => {
+export function safe<A, R extends CallToolResult | InputRequiredResult = CallToolResult>(
+  fn: (args: A, ctx: ServerContext) => Promise<R>,
+) {
+  return async (args: A, ctx: ServerContext): Promise<R | CallToolResult> => {
     try {
       return await fn(args, ctx);
     } catch (e) {
@@ -135,11 +148,62 @@ export async function onPrinter<T>(
   }
 }
 
-/** A call that the user has to approve: refused unless `confirm` is true. */
-export function requireConfirm(confirm: boolean | undefined, what: string) {
-  if (confirm !== true) {
-    throw new UserError(
-      `${what} needs the user's explicit go-ahead in this conversation. Ask the user, and call again with confirm: true only after they agreed.`,
+/** Does the client show dialogs (form elicitation)? Asked per request, or once per connection by older clients. */
+function supportsDialog(server: McpServer, ctx: ServerContext): boolean {
+  const envelope = ctx.mcpReq.envelope as Record<string, unknown> | undefined;
+  const current = envelope?.["io.modelcontextprotocol/clientCapabilities"] as
+    | { elicitation?: unknown }
+    | undefined;
+  return Boolean((current ?? server.server.getClientCapabilities())?.elicitation);
+}
+
+const confirmSchema = z.object({
+  confirm: z.boolean().meta({ title: "Confirm" }).describe("Tick to go ahead."),
+});
+
+/**
+ * An action the user has to approve. Returns undefined when it is approved, else the result to
+ * return: a dialog to show, or an error that says what is missing.
+ *
+ * `confirm: true` (the user agreed in the conversation) is the approval, unless
+ * BAMBU_REQUIRE_DIALOG is set. Without it, clients with dialogs get one. The flag comes first
+ * because some clients announce dialogs, cannot show them and decline on their own.
+ */
+export function approval(
+  env: Pick<ToolEnv, "server" | "config">,
+  ctx: ServerContext,
+  confirm: boolean | undefined,
+  /** "Stopping the print on a1" */
+  what: string,
+  details: string[] = [],
+): CallToolResult | InputRequiredResult | undefined {
+  const strict = env.config.requireDialog;
+  if (confirm === true && !strict) return undefined;
+  const facts = details.length ? `\n${details.join("\n")}` : "";
+  if (supportsDialog(env.server, ctx)) {
+    const answer = inputResponse(ctx.mcpReq.inputResponses, "confirm");
+    const given = acceptedContent(ctx.mcpReq.inputResponses, "confirm", confirmSchema);
+    if (given?.confirm === true) return undefined;
+    if (given || (answer.kind === "elicit" && answer.action !== "accept")) {
+      return text(
+        `${what}: not done, the confirmation dialog was declined.${strict ? "" : " Some clients decline it on their own when they cannot show it. If the user agreed to exactly this in the conversation, call again with confirm: true."}`,
+        { isError: true },
+      );
+    }
+    return inputRequired({
+      inputRequests: {
+        confirm: inputRequired.elicit({ message: `${what}?${facts}`, requestedSchema: confirmSchema }),
+      },
+    });
+  }
+  if (strict) {
+    return text(
+      `${what} needs a confirmation dialog (BAMBU_REQUIRE_DIALOG is set), which this client does not support. The user can do it on the printer or in Bambu Studio.`,
+      { isError: true },
     );
   }
+  return text(
+    `${what} needs the user's explicit go-ahead in this conversation. Ask the user, and call again with confirm: true only after they agreed.${facts}`,
+    { isError: true },
+  );
 }
