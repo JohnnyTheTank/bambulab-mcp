@@ -19,6 +19,7 @@ interface Filament {
   name?: string;
   color?: string;
   remaining_percent?: number;
+  remaining_g?: number;
   active?: true;
 }
 interface Status {
@@ -26,6 +27,7 @@ interface Status {
   note?: string;
   job?: string;
   last_job?: string;
+  calibration?: { step?: number; steps?: number };
   stage?: string;
   progress_percent?: number;
   layer?: string;
@@ -40,6 +42,7 @@ interface Status {
   ams?: { unit: string; humidity_percent?: number; humidity_level?: number; temp_c?: number }[];
   nozzles?: { side: string; temp_c?: { now: number; target: number } }[];
   errors?: string[];
+  notices?: string[];
   light?: string;
 }
 interface PrinterState {
@@ -124,7 +127,9 @@ function card(s: PrinterState): HTMLElement {
   } else if (s.status) {
     const st = s.status;
     const job = st.job ?? st.last_job;
-    if (job) c.append(el("div", "job", st.job ? job : `Last: ${job}`));
+    const cal = st.calibration;
+    if (cal) c.append(el("div", "job", `Calibrating${cal.step ? `, step ${cal.step} of ${cal.steps}` : ""}`));
+    else if (job) c.append(el("div", "job", st.job ? job : `Last: ${job}`));
     if (st.progress_percent !== undefined && st.job) {
       const bar = el("div", "bar");
       const fill = el("i");
@@ -165,7 +170,8 @@ function card(s: PrinterState): HTMLElement {
       const spools = el("div", "spools");
       for (const f of st.filaments) {
         const sw = el("span", "swatch");
-        sw.style.background = f.color && /^#[0-9a-f]{6}$/i.test(f.color) ? f.color : "transparent";
+        if (f.color && /^#[0-9a-f]{6}$/i.test(f.color)) sw.style.background = f.color;
+        else sw.classList.add("clear");
         const chip = el(
           "span",
           `spool${f.active ? " active" : ""}`,
@@ -174,7 +180,7 @@ function card(s: PrinterState): HTMLElement {
           el("span", undefined, f.name ?? f.type),
           f.remaining_percent !== undefined ? el("span", "rest", `${f.remaining_percent} %`) : null,
         );
-        chip.title = `${f.slot}: ${[f.type, f.name, f.color].filter(Boolean).join(" ")}`;
+        chip.title = `${f.slot}: ${[f.type, f.name, f.color].filter(Boolean).join(" ")}${f.remaining_g !== undefined ? `, about ${f.remaining_g} g left` : ""}`;
         spools.append(chip);
       }
       c.append(spools);
@@ -194,6 +200,7 @@ function card(s: PrinterState): HTMLElement {
       c.append(el("div", "ams", units.join("\n")));
     }
     if (st.errors?.length) c.append(el("div", "errors", st.errors.join("\n")));
+    if (st.notices?.length) c.append(el("div", "note", st.notices.join("\n")));
     if (st.note) c.append(el("div", "note", st.note));
   }
 

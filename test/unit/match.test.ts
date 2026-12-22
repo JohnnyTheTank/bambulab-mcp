@@ -93,6 +93,18 @@ describe("slots", () => {
     expect(plan.uses[0]).toBe("PLA #C0C0C0 from AMS 1 slot 2 (PLA #000000)");
   });
 
+  it("takes a transparent spool neither for black nor before a white one", () => {
+    const slots = [tray("0", "PLA", "", "00000000"), tray("1", "PLA", "", "202020FF"), tray("2", "PLA")];
+    const plan = (color: string) =>
+      planSlots(
+        [{ id: 1, type: "PLA", color }],
+        { ams: { ams: [{ id: "0", tray: slots }] } },
+        { useAms: true },
+      ).mapping;
+    expect(plan("#000000")).toEqual([1]);
+    expect(plan("#FFFFFF")).toEqual([2]);
+  });
+
   it("does not print several filaments from the external spool", () => {
     const plan = planSlots([{ id: 1 }, { id: 2 }], {}, { useAms: false });
     expect(plan.blocked[0]).toMatch(/holds only one/);

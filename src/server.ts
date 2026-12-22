@@ -115,6 +115,7 @@ export function createServer({
       const loc = await env.studio();
       if (library?.dir !== loc.systemPresets)
         library = { dir: loc.systemPresets, lib: new PresetLibrary(loc.systemPresets, loc.userPresets) };
+      library.lib = library.lib.current();
       return library.lib;
     },
   };

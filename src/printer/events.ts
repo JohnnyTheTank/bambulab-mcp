@@ -1,5 +1,5 @@
 /** What wait_for_print waits for: the moment something about a print changes that a person cares about. */
-import { ACTIVE_STATES, type RawReport } from "./status.js";
+import { ACTIVE_STATES, isSoftwareNotice, type RawReport } from "./status.js";
 
 export type PrintEvent = "finished" | "failed" | "ended" | "paused" | "error" | "percent" | "layer";
 
@@ -12,14 +12,6 @@ export const isActive = (report: RawReport) => ACTIVE_STATES.has(String(report.g
 
 /** A print is under way and does not wait for somebody. */
 export const isRunning = (report: RawReport) => isActive(report) && report.gcode_state !== "PAUSE";
-
-/**
- * HMS codes about the software talking to the printer, not about the print: 0500-0500-0001-0007
- * (command verification failed) and 0500-0500-0001-0031 (Studio not compatible). An A1 raised the
- * second one again and again during a print that went well. The status still shows them.
- */
-const isSoftwareNotice = (h: { attr?: unknown; code?: unknown }) =>
-  Number(h.attr) === 0x05000500 && [0x00010007, 0x00010031].includes(Number(h.code));
 
 function errorCodes(report: RawReport): string[] {
   const codes = (report.hms ?? []).filter((h) => !isSoftwareNotice(h)).map((h) => `${h.attr}-${h.code}`);

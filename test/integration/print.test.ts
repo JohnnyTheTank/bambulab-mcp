@@ -88,6 +88,16 @@ describe("upload_file", () => {
     expect(uploads()).toHaveLength(0);
   });
 
+  it("says that a part of the file is on the card when the upload breaks off", async () => {
+    c.printers.client.upload = async () => {
+      throw new Error("the connection broke");
+    };
+    const file = await local("part.gcode.3mf", slicedFile());
+    const r = await c.call("upload_file", { printer: "a1mini", file });
+    expect(r.isError).toBe(true);
+    expect(r.text).toMatch(/connection broke.*A part of \/part\.gcode\.3mf may be on the SD card/);
+  });
+
   it("never replaces the file being printed", async () => {
     await c.close();
     c = await connect(t, { reports: { a1: PRINTING_REPORT } });
@@ -335,6 +345,7 @@ describe("approval", () => {
     expect(controls()).toHaveLength(1);
     await c.close();
     c = await connect(t, { reports: { a1: PRINTING_REPORT } });
+    put("a1", slicedFile(), "/x.gcode.3mf");
     const r = await c.call("delete_file", { printer: "a1", path: "/x.gcode.3mf", confirm: true });
     expect(r.text).toMatch(/needs a confirmation dialog .*does not support/);
     expect(c.printers.calls.filter((x) => x.method === "deleteFile")).toHaveLength(0);

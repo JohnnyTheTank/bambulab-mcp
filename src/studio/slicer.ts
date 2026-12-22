@@ -15,34 +15,13 @@ import { UserError } from "../errors.js";
 import type { LoadedSpool } from "../printer/status.js";
 import { PLATES, type Plate } from "../printers.js";
 import { patchArchive, readArchive } from "./archive.js";
+import { decodeXml, exitReason, sliceWarnings } from "./messages.js";
 import { METADATA_KEYS, type PresetLibrary } from "./presets.js";
 
 export const MODEL_EXTENSIONS = [".stl", ".3mf", ".step", ".stp", ".obj"];
 
 /** Rockwell hardness of the nozzle types a printer reports, as Bambu Studio compares them with a filament's need. */
 const NOZZLE_HRC: Record<string, number> = { stainless_steel: 20, hardened_steel: 55, tungsten_carbide: 85 };
-
-/** What the command line's exit codes mean (libslic3r/Utils.hpp); the process exits with the low byte. */
-export const EXIT_REASONS: Record<number, string> = {
-  [-5]: "a settings file could not be read",
-  [-6]: "the model file could not be read",
-  [-17]: "the process preset does not fit the printer",
-  [-21]: "arranging the model on the plate failed",
-  [-50]: "the plate is empty or the model does not fit on it",
-  [-51]: "the settings failed the slicer's own checks",
-  [-52]: "the model extends over the edge of the bed",
-  [-61]: "the filament cannot be printed on the chosen plate type",
-  [-68]: "the filament cannot be printed with this nozzle",
-  [-100]: "slicing the model failed",
-  [-104]: "the print goes outside the printable area, usually through a support, brim or skirt",
-};
-
-export function exitReason(code: number): string | undefined {
-  for (const [value, reason] of Object.entries(EXIT_REASONS)) {
-    if (Number(value) === code || (Number(value) & 0xff) === code) return reason;
-  }
-  return undefined;
-}
 
 export const PROJECT_SETTINGS = "Metadata/project_settings.config";
 export const MODEL_SETTINGS = "Metadata/model_settings.config";
@@ -105,8 +84,10 @@ export function sameSetting(used: unknown, wanted: unknown): boolean {
 
 const first = (value: unknown) => ([] as unknown[]).concat(value ?? [])[0];
 
-export const xmlAttribute = (xml: string, key: string) =>
-  new RegExp(`<metadata key="${key}" value="([^"]*)"`).exec(xml)?.[1];
+export const xmlAttribute = (xml: string, key: string) => {
+  const value = new RegExp(`<metadata key="${key}" value="([^"]*)"`).exec(xml)?.[1];
+  return value === undefined ? undefined : decodeXml(value);
+};
 
 /** "2 h 5 min" / "12 min" */
 export function printDuration(seconds: unknown): string | undefined {
@@ -557,10 +538,7 @@ export async function slice(job: SliceJob, deps: SliceDeps): Promise<SliceSummar
       0,
     );
     if (metres > 0) summary.filament_m = Math.round(metres * 100) / 100;
-    // The timelapse note comes with every slice for these printers, also with timelapse off.
-    const warnings = [...new Set([...info.matchAll(/<warning msg="([^"]*)"/g)].map((m) => m[1]!))].filter(
-      (message) => message !== "not_support_traditional_timelapse",
-    );
+    const warnings = sliceWarnings(info);
     const hardness = job.nozzleType ? NOZZLE_HRC[job.nozzleType] : undefined;
     for (const [i, f] of filaments.entries()) {
       const needed = Number(first(filamentFlats[i]!.required_nozzle_HRC));

@@ -208,9 +208,25 @@ describe("control tools", () => {
   });
 
   it("deletes a file only with confirm", async () => {
-    expect((await c.call("delete_file", { printer: "a1", path: "/cache/x.gcode.3mf" })).isError).toBe(true);
+    c.printers.card.set("a1:/cache/x.gcode.3mf", new Uint8Array(5 * 1024));
+    const asked = await c.call("delete_file", { printer: "a1", path: "/cache/x.gcode.3mf" });
+    expect(asked.isError).toBe(true);
+    expect(asked.text).toMatch(/5 KB, saved Dec 20 18:02\. It cannot be restored/);
     const r = await c.call("delete_file", { printer: "a1", path: "/cache/x.gcode.3mf", confirm: true });
     expect(r.text).toBe("Deleted /cache/x.gcode.3mf on a1.");
+  });
+
+  it("deletes neither the file being printed nor one that is not there", async () => {
+    c.printers.card.set("a1:/cache/bracket.gcode.3mf", new Uint8Array(1024));
+    const args = { printer: "a1", confirm: true };
+    expect((await c.call("delete_file", { ...args, path: "/cache/bracket.gcode.3mf" })).text).toMatch(
+      /is the file a1 is printing/,
+    );
+    expect((await c.call("delete_file", { ...args, path: "/none.gcode.3mf" })).text).toMatch(/There is no/);
+    c.printers.partial.add("a1");
+    c.printers.card.set("a1:/x.gcode.3mf", new Uint8Array(1024));
+    expect((await c.call("delete_file", { ...args, path: "/x.gcode.3mf" })).text).toMatch(/only part/);
+    expect(c.printers.calls.filter((x) => x.method === "deleteFile")).toHaveLength(0);
   });
 });
 

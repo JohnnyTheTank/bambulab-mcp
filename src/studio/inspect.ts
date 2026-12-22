@@ -7,6 +7,7 @@ import { stat } from "node:fs/promises";
 import path from "node:path";
 import { UserError } from "../errors.js";
 import { readArchive } from "./archive.js";
+import { decodeXml, sliceWarnings } from "./messages.js";
 import { PROJECT_SETTINGS, printDuration, SLICE_INFO, xmlAttribute } from "./slicer.js";
 
 export interface PlateInfo {
@@ -53,7 +54,10 @@ export interface Inspection {
 
 const first = (value: unknown) => ([] as unknown[]).concat(value ?? [])[0];
 const decode = (bytes: Uint8Array | undefined) => (bytes ? new TextDecoder().decode(bytes) : "");
-const attr = (tag: string, name: string) => new RegExp(`\\b${name}="([^"]*)"`).exec(tag)?.[1];
+const attr = (tag: string, name: string) => {
+  const value = new RegExp(`\\b${name}="([^"]*)"`).exec(tag)?.[1];
+  return value === undefined ? undefined : decodeXml(value);
+};
 const num = (value: unknown) => {
   const n = Number(value);
   return Number.isFinite(n) ? n : undefined;
@@ -94,9 +98,7 @@ export function parseSliceInfo(xml: string): PlateInfo[] {
       const name = attr(tag, "name");
       if (name && attr(tag, "skipped") !== "true") plate.objects.push(name);
     }
-    plate.warnings = [...new Set([...body!.matchAll(/<warning msg="([^"]*)"/g)].map((m) => m[1]!))].filter(
-      (message) => message !== "not_support_traditional_timelapse",
-    );
+    plate.warnings = sliceWarnings(body!);
     plates.push(plate);
   }
   return plates;
@@ -213,7 +215,7 @@ export function describeInspection(i: Inspection): string {
     if (p.objects.length) parts.push(`objects: ${p.objects.join(", ")}`);
     if (p.support_used) parts.push("uses supports");
     if (p.outside) parts.push("an object lies outside the plate");
-    if (p.warnings.length) parts.push(`warnings: ${p.warnings.join(", ")}`);
+    if (p.warnings.length) parts.push(`warnings: ${p.warnings.join(" ").replace(/\.$/, "")}`);
     lines.push(`${parts.join(", ")}.`);
   }
   if (i.objects?.length) lines.push(`Objects: ${i.objects.join(", ")}.`);

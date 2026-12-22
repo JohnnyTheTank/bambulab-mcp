@@ -26,7 +26,7 @@ export interface ToolEnv {
   printers: PrinterClient;
   /** Bambu Studio; rejects with a UserError that says how to install it. */
   studio: () => Promise<StudioLocation>;
-  /** Bambu Studio's presets with the user's saved ones; read once per server. */
+  /** Bambu Studio's presets with the user's saved ones; the latter are read again when they changed. */
   presets: () => Promise<PresetLibrary>;
   /** The lookup for a printer's error codes; knows nothing when the report holds no errors or Bambu Studio is missing. */
   errorText: (printer: PrinterEntry, report: RawReport) => Promise<ErrorText>;

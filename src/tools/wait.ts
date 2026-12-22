@@ -3,7 +3,7 @@ import type { ServerContext } from "@modelcontextprotocol/server";
 import * as z from "zod/v4";
 import { explainPrinterError } from "../errors.js";
 import { isActive, isRunning, type PrintEvent, printEvent } from "../printer/events.js";
-import type { RawReport } from "../printer/status.js";
+import { isCalibration, type RawReport } from "../printer/status.js";
 import { getPrinter } from "../printers.js";
 import { describeState, statusText } from "./printers.js";
 import { onPrinter, printerArg, READ, result, safe, type ToolEnv } from "./util.js";
@@ -34,7 +34,7 @@ function headline(name: string, job: string, outcome: Outcome, report: RawReport
     case "not_printing":
       return `${name} is not printing, so there is nothing to wait for.`;
     case "still_printing":
-      return `${name}: ${job} is still printing after ${minutes} min of waiting, nothing happened. Call wait_for_print again to go on waiting.`;
+      return `${name}: ${job} is still running after ${minutes} min of waiting, nothing happened. Call wait_for_print again to go on waiting.`;
     case "connection_lost":
       return `${name}: the connection broke while waiting and the printer has not answered since. Whether ${job} goes on is unknown.`;
   }
@@ -147,7 +147,11 @@ export function registerWaitTool(env: ToolEnv, known: string[]) {
 
       const printer = getPrinter(env.config, name);
       const waited = Math.round((Date.now() - began) / 6000) / 10;
-      const job = start.subtask_name ? `"${start.subtask_name}"` : "the print";
+      const job = isCalibration(start)
+        ? "the calibration"
+        : start.subtask_name
+          ? `"${start.subtask_name}"`
+          : "the print";
       const lines = [headline(name, job, outcome, current.report, waited)];
       const known = outcome !== "connection_lost";
       const state = known ? await describeState(env, printer, current.report, current.partial) : undefined;

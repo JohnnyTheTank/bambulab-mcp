@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { type PrintEvent, printEvent } from "../../src/printer/events.js";
 import type { RawReport } from "../../src/printer/status.js";
-import { IDLE_REPORT, PRINTING_REPORT } from "../fakes.js";
+import { CALIBRATION_REPORT, IDLE_REPORT, PRINTING_REPORT } from "../fakes.js";
 import { type Connected, connect, type TestEnv, testEnv } from "../helpers.js";
 
 let t: TestEnv;
@@ -70,6 +70,11 @@ describe("wait_for_print", () => {
     expect(r.data).toMatchObject({ printer: "a1", event: "finished", status: { state: "FINISH" } });
   });
 
+  it("waits for a calibration too, and calls it that", async () => {
+    const r = await wait([{ mc_percent: 90 }, { gcode_state: "FINISH" }], {}, CALIBRATION_REPORT);
+    expect(r.text).toMatch(/^a1: the calibration is finished\./);
+  });
+
   it("returns on a pause, with the error that came with it", async () => {
     const r = await wait([{ gcode_state: "PAUSE", print_error: 0x0300800a }, { gcode_state: "FINISH" }]);
     expect(r.data).toMatchObject({ event: "paused" });
@@ -107,7 +112,7 @@ describe("wait_for_print", () => {
     await t.cleanup();
     const started = await wait([{ gcode_state: "PREPARE", subtask_name: "hook" }], {}, IDLE_REPORT);
     expect(started.data).toMatchObject({ event: "still_printing" });
-    expect(started.text).toMatch(/"hook" is still printing/);
+    expect(started.text).toMatch(/"hook" is still running/);
     expect(c.printers.calls.every((x) => ["report", "watch"].includes(x.method))).toBe(true);
   });
 

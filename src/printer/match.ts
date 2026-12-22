@@ -75,7 +75,8 @@ const fits = (s: LoadedSpool, f: FileFilament) =>
 
 const filamentName = (f: FileFilament) =>
   `filament ${f.id} (${[f.type ?? "unknown material", f.color].filter(Boolean).join(" ")})`;
-const spoolName = (s: LoadedSpool) => `${slotName(s.id)} (${[s.type, s.color].filter(Boolean).join(" ")})`;
+const spoolName = (s: LoadedSpool) =>
+  `${slotName(s.id)} (${[s.type, s.transparent ? "transparent" : s.color].filter(Boolean).join(" ")})`;
 
 export interface SlotPlan {
   /** Slot per filament of the file, -1 for the ones this plate does not use. */
@@ -128,6 +129,8 @@ export function planSlots(
         (a, b) =>
           a.distance - b.distance ||
           Number(b.same) - Number(a.same) ||
+          // A clear spool is compared as white; a white one comes first.
+          Number(a.s.transparent ?? false) - Number(b.s.transparent ?? false) ||
           Number(b.s.active) - Number(a.s.active) ||
           a.f.id - b.f.id ||
           a.s.id - b.s.id,

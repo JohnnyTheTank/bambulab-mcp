@@ -96,6 +96,63 @@ export const IDLE_REPORT: RawReport = {
   vt_tray: { id: "254", tray_type: "PETG", tray_color: "FF6A13FF", tray_info_idx: "GFG99" },
 };
 
+/** An A1 that calibrates itself, as one reported it (without serial numbers and the ids of its spools). */
+export const CALIBRATION_REPORT: RawReport = {
+  ...filler,
+  print_type: "system",
+  gcode_state: "RUNNING",
+  gcode_file: "auto_cali_for_user_param.gcode",
+  subtask_name: "auto_cali_for_user_param.gcode",
+  stg: [13, 25, 31, 3, 14, 1],
+  stg_cur: 25,
+  mc_percent: 17,
+  mc_remaining_time: 15,
+  layer_num: 0,
+  total_layer_num: 0,
+  nozzle_temper: 28,
+  nozzle_target_temper: 0,
+  bed_temper: 27,
+  bed_target_temper: 0,
+  // The A1 has no chamber sensor.
+  chamber_temper: 5,
+  nozzle_diameter: "0.4",
+  nozzle_type: "stainless_steel",
+  hms: [{ attr: 0x05000500, code: 0x00010031 }],
+  ams: {
+    tray_now: "255",
+    ams: [
+      {
+        id: "0",
+        tray: [
+          {
+            id: "0",
+            tray_type: "PLA",
+            tray_sub_brands: "PLA Basic",
+            tray_color: "000000FF",
+            tray_info_idx: "GFA00",
+            tag_uid: "A1B2C3D4E5F60708",
+            tray_weight: "1000",
+            remain: 26,
+          },
+          { id: "1" },
+          {
+            id: "2",
+            tray_type: "PLA-S",
+            tray_sub_brands: "Support for PLA",
+            tray_color: "00000000",
+            tray_info_idx: "GFS02",
+            tag_uid: "A1B2C3D4E5F60709",
+            tray_weight: "500",
+            remain: 81,
+          },
+          { id: "3" },
+        ],
+      },
+    ],
+  },
+  vt_tray: { id: "254", tray_type: "" },
+};
+
 export interface FakeCall {
   method: string;
   printer: string;

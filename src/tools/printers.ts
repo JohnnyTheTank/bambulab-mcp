@@ -91,7 +91,7 @@ export function statusText(states: PrinterState[]): string {
       const filaments = s.status.filaments
         ?.map(
           (f) =>
-            `${f.active ? "▶ " : ""}${f.slot} ${[f.type, f.name, f.color].filter(Boolean).join(" ")}${f.remaining_percent !== undefined ? ` ${f.remaining_percent} %` : ""}`,
+            `${f.active ? "▶ " : ""}${f.slot} ${[f.type, f.name, f.color].filter(Boolean).join(" ")}${f.remaining_percent !== undefined ? ` ${f.remaining_percent} %${f.remaining_g !== undefined ? ` (~${f.remaining_g} g)` : ""}` : ""}`,
         )
         .join("; ");
       const units = s.status.ams

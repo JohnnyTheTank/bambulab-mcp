@@ -1,18 +1,24 @@
-import { chmod, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, rm, unlink, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { strFromU8 } from "fflate";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { makeArchive, patchArchive, readArchive, readEntryText } from "../../src/studio/archive.js";
-import { describeInspection, inspect3mf, parseModelObjects } from "../../src/studio/inspect.js";
+import {
+  describeInspection,
+  inspect3mf,
+  parseModelObjects,
+  parseSliceInfo,
+} from "../../src/studio/inspect.js";
 import {
   defaultUserPresets,
   findSystemPresets,
   installHint,
   locateBambuStudio,
 } from "../../src/studio/locate.js";
+import { decodeXml, exitReason, sliceWarnings } from "../../src/studio/messages.js";
 import { listPresets, PresetLibrary } from "../../src/studio/presets.js";
-import { exitReason, printDuration, sameSetting, withPlateType } from "../../src/studio/slicer.js";
+import { printDuration, sameSetting, withPlateType } from "../../src/studio/slicer.js";
 import { PNG, writePresets } from "../fakes.js";
 
 let dir: string;
@@ -90,6 +96,44 @@ describe("presets", () => {
     expect(listPresets(lib, "A1", 0.4, "petg").filaments).toHaveLength(2);
   });
 
+  it("sees presets the user saves, changes and deletes while the server runs", async () => {
+    const p = await writePresets(path.join(dir, "changing"));
+    const before = new PresetLibrary(p.systemPresets, p.userPresets);
+    before.flatten("0.20mm Standard @BBL A1");
+    expect(before.current()).toBe(before);
+    const file = path.join(p.userPresets, "12345", "process", "New one.json");
+    const preset = { name: "New one", inherits: "0.20mm Standard @BBL A1", wall_loops: "5" };
+    await writeFile(file, JSON.stringify(preset));
+    const added = before.current();
+    expect(added).not.toBe(before);
+    expect(added.flatten("New one").wall_loops).toBe("5");
+    // A slice that is under way keeps what it began with.
+    expect(before.has("New one")).toBe(false);
+    await writeFile(file, JSON.stringify({ ...preset, wall_loops: "12" }));
+    const changed = added.current();
+    expect(changed.flatten("New one").wall_loops).toBe("12");
+    await unlink(file);
+    expect(changed.current().has("New one")).toBe(false);
+    expect(changed.current().has("My strong A1")).toBe(true);
+  });
+
+  it("finds filaments the user created", async () => {
+    const p = await writePresets(path.join(dir, "created"));
+    const base = path.join(p.userPresets, "12345", "filament", "base");
+    await mkdir(base, { recursive: true });
+    const own = {
+      name: "Acme PLA Silk @BBL A1",
+      from: "User",
+      inherits: "",
+      filament_id: "P1234567",
+      filament_type: ["PLA"],
+      compatible_printers: ["Bambu Lab A1 0.4 nozzle"],
+    };
+    await writeFile(path.join(base, `${own.name}.json`), JSON.stringify(own));
+    const listing = listPresets(new PresetLibrary(p.systemPresets, p.userPresets), "A1", 0.4, "acme");
+    expect(listing.filaments).toEqual([{ family: "Acme PLA Silk", type: "PLA", user: true }]);
+  });
+
   it("explains a missing preset folder", () => {
     expect(() => new PresetLibrary(path.join(dir, "none"), dir).presets()).toThrow(/presets were not found/);
   });
@@ -105,10 +149,28 @@ describe("slicer helpers", () => {
   it("explains exit codes and durations", () => {
     expect(exitReason(-50)).toMatch(/does not fit/);
     expect(exitReason(-50 & 0xff)).toMatch(/does not fit/);
+    expect(exitReason(-101 & 0xff)).toMatch(/prime tower/);
     expect(exitReason(7)).toBeUndefined();
     expect(printDuration(4867)).toBe("1 h 21 min");
     expect(printDuration(600)).toBe("10 min");
     expect(printDuration(0)).toBeUndefined();
+  });
+  it("tells warnings in words and leaves out the ones that say nothing", () => {
+    const xml = (...keys: string[]) => keys.map((k) => `<warning msg="${k}" level="2" />`).join("");
+    expect(sliceWarnings(xml("not_support_traditional_timelapse", "not_generate_timelapse"))).toEqual([]);
+    expect(
+      sliceWarnings(xml("the_actual_nozzle_hrc_smaller_than_the_required_nozzle_hrc", "new_one", "new_one")),
+    ).toEqual([expect.stringMatching(/needs a harder nozzle/), "new_one"]);
+  });
+  it("decodes names from XML", () => {
+    expect(decodeXml("a &amp; b &lt;1&gt; &quot;x&quot; &#228;&#x20AC; &amp;lt; &nope;")).toBe(
+      'a & b <1> "x" ä€ &lt; &nope;',
+    );
+    const [plate] = parseSliceInfo(
+      '<plate><metadata key="index" value="1"/><object identify_id="1" name="Nut &amp; bolt" skipped="false"/></plate>',
+    );
+    expect(plate!.objects).toEqual(["Nut & bolt"]);
+    expect(parseModelObjects('<object id="1" name="Nut &amp; bolt">')).toEqual(["Nut & bolt"]);
   });
   it("writes the plate type into the plate once", () => {
     const xml = '<config>\n  <plate>\n    <metadata key="plater_name" value=""/>\n  </plate>\n</config>';
