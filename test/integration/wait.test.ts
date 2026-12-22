@@ -41,6 +41,16 @@ describe("printEvent", () => {
       );
   });
 
+  it("goes on when the printer complains about the software, not about the print", () => {
+    const notice = { attr: 0x05000500, code: 0x00010031 };
+    const refused = { attr: 0x05000500, code: 0x00010007 };
+    const real = { attr: 0x05000500, code: 0x00010001 };
+    const now = (hms: object[]) => ({ ...PRINTING_REPORT, hms }) as typeof PRINTING_REPORT;
+    expect(printEvent(PRINTING_REPORT, now([notice, refused]))).toBeUndefined();
+    expect(printEvent(PRINTING_REPORT, now([notice, real]))).toBe("error");
+    expect(printEvent(PRINTING_REPORT, now([notice]), { layer: 63 })).toBe("layer");
+  });
+
   it("does not report an error twice, and no progress of the last print", () => {
     const start = { ...PRINTING_REPORT, hms: [{ attr: 1, code: 2 }] };
     expect(printEvent(start, start)).toBeUndefined();
