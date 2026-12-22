@@ -11,6 +11,7 @@ import { execFile } from "node:child_process";
 import tls from "node:tls";
 import { redact } from "../errors.js";
 import type { PrinterConfig } from "../printers.js";
+import { printerTls, verifyIdentity } from "./identity.js";
 import { abortError } from "./mqtt.js";
 
 /** The 80-byte login the A1 and P1 cameras expect. */
@@ -46,7 +47,7 @@ export function fetchFramePort6000(
     if (signal?.aborted) return reject(abortError());
     let buffered = Buffer.alloc(0);
     let done = false;
-    const socket = tls.connect({ host: printer.host, port: 6000, rejectUnauthorized: false }, () =>
+    const socket = tls.connect({ host: printer.host, port: 6000, ...printerTls(printer) }, () =>
       socket.write(cameraAuth(printer.access_code)),
     );
     const onAbort = () => finish(abortError());
@@ -102,11 +103,13 @@ export function ffmpegArgs(url: string): string[] {
   ];
 }
 
-export function fetchFrameRtsp(
+export async function fetchFrameRtsp(
   printer: PrinterConfig,
   ffmpeg: string,
   { timeoutMs, signal }: { timeoutMs: number; signal?: AbortSignal },
 ): Promise<Buffer> {
+  // ffmpeg cannot check the serial number in the certificate, so this does it right before.
+  if (printer.strictTls) await verifyIdentity(printer.host, printer.serial, { port: 322 });
   return new Promise((resolve, reject) => {
     execFile(
       ffmpeg,

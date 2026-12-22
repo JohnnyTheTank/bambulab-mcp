@@ -3,16 +3,22 @@
  * `device/<serial>/report` and its request topic `device/<serial>/request`. Each call connects,
  * does one exchange and disconnects, so nothing stays open between tool calls.
  *
- * The printer presents a self-signed certificate, so TLS verification is off. Use this on a
- * network you trust.
+ * TLS verification is off for the address in the printer list (identity.ts). Use this on a network
+ * you trust.
  */
-import mqtt from "mqtt";
+import mqtt, { type IClientOptions } from "mqtt";
 import type { PrinterConfig } from "../printers.js";
+import { printerTls } from "./identity.js";
 import type { RawReport } from "./status.js";
 
 export interface ExchangeOptions {
   timeoutMs: number;
   signal?: AbortSignal;
+}
+
+/** The connection broke after it was up: a command may have reached the printer, so it is not sent again. */
+export class ConnectionLostError extends Error {
+  override name = "ConnectionLostError";
 }
 
 type Finish<T> = (error: Error | null, value?: T) => void;
@@ -22,6 +28,20 @@ export function abortError(): Error {
   const e = new Error("The request was cancelled.");
   e.name = "AbortError";
   return e;
+}
+
+/** Options instead of a URL: mqtt.js parses URLs with the deprecated url.parse(). */
+function connection(printer: PrinterConfig): IClientOptions {
+  const options = {
+    protocol: "mqtts" as const,
+    host: printer.host,
+    port: 8883,
+    username: "bblp",
+    password: printer.access_code,
+    // mqtt.js hands all options to tls.connect; its types do not know checkServerIdentity.
+    ...printerTls(printer),
+  };
+  return options as IClientOptions;
 }
 
 /**
@@ -41,14 +61,8 @@ function exchange<T>(
     if (signal?.aborted) return reject(abortError());
     let connected = false;
     let done = false;
-    // Options instead of a URL: mqtt.js parses URLs with the deprecated url.parse().
     const client = mqtt.connect({
-      protocol: "mqtts",
-      host: printer.host,
-      port: 8883,
-      username: "bblp",
-      password: printer.access_code,
-      rejectUnauthorized: false,
+      ...connection(printer),
       reconnectPeriod: 0,
       // A printer on the LAN answers in well under a second.
       connectTimeout: Math.min(4000, timeoutMs),
@@ -83,7 +97,9 @@ function exchange<T>(
       }
       if (message && typeof message === "object") handlers.onMessage(message as Message, finish);
     });
-    client.on("error", (error) => finish(error));
+    client.on("error", (error) =>
+      finish(connected ? new ConnectionLostError(`the connection broke: ${error.message}`) : error),
+    );
   });
 }
 
@@ -115,8 +131,122 @@ export function fetchReport(
   });
 }
 
+/** The printer pushes changes on its own; a full report now and then repairs what was missed. */
+const FULL_REPORT_EVERY_MS = 5 * 60_000;
+/** Without a connection for this long, the printer counts as gone. */
+const GONE_AFTER_MS = 60_000;
+
+/**
+ * Stays connected and hands the merged report to `onReport` after every message, until it returns
+ * true (resolves), the time is up (resolves), the signal aborts or the printer is gone. A dropped
+ * connection is opened again.
+ */
+export function watchReports(
+  printer: PrinterConfig,
+  onReport: (report: RawReport) => boolean,
+  { timeoutMs, signal }: ExchangeOptions,
+): Promise<void> {
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted) return reject(abortError());
+    const report: RawReport = {};
+    let everConnected = false;
+    let lostAt: number | undefined;
+    let done = false;
+    const client = mqtt.connect({
+      ...connection(printer),
+      reconnectPeriod: 5000,
+      connectTimeout: 4000,
+      keepalive: 20,
+      resubscribe: false,
+    });
+    const finish = (error?: Error) => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      clearInterval(refresh);
+      clearInterval(gone);
+      signal?.removeEventListener("abort", onAbort);
+      client.end(true);
+      if (error) reject(error);
+      else resolve();
+    };
+    const onAbort = () => finish(abortError());
+    const askForAll = () => {
+      if (client.connected) client.publish(`device/${printer.serial}/request`, JSON.stringify(PUSHALL));
+    };
+    const timer = setTimeout(() => finish(everConnected ? undefined : new Error("not reachable")), timeoutMs);
+    const refresh = setInterval(askForAll, FULL_REPORT_EVERY_MS);
+    const gone = setInterval(() => {
+      if (lostAt !== undefined && Date.now() - lostAt > GONE_AFTER_MS)
+        finish(new ConnectionLostError("the connection broke and the printer has not answered for a minute"));
+    }, 5000);
+    signal?.addEventListener("abort", onAbort, { once: true });
+
+    client.on("connect", () => {
+      everConnected = true;
+      lostAt = undefined;
+      client.subscribe(`device/${printer.serial}/report`, (error) => {
+        if (!error) askForAll();
+      });
+    });
+    client.on("close", () => {
+      if (everConnected) lostAt ??= Date.now();
+    });
+    client.on("error", (error) => {
+      // Later errors are followed by a new attempt.
+      if (!everConnected) finish(error);
+    });
+    client.on("message", (_topic, payload) => {
+      let print: unknown;
+      try {
+        print = JSON.parse(payload.toString())?.print;
+      } catch {
+        return;
+      }
+      if (done || !print || typeof print !== "object") return;
+      Object.assign(report, print);
+      try {
+        if (onReport(report)) finish();
+      } catch (error) {
+        finish(error as Error);
+      }
+    });
+  });
+}
+
 let sequence = Date.now() % 1_000_000_000;
 const nextSequence = () => String(++sequence);
+
+/** The printer has said no. `code` is its error code, when it sent one. */
+export class CommandRefusedError extends Error {
+  override name = "CommandRefusedError";
+  constructor(
+    command: string,
+    reason: string,
+    readonly code?: number,
+  ) {
+    super(`the printer refused "${command}" (${reason})`);
+  }
+}
+
+/**
+ * What the printer's answer to a command says: true (done), an error (refused), or undefined when it
+ * says neither. A refusal can come as an `err_code` alone, without `result`: an A1 answers that way
+ * to a start_print it does not accept, so a missing `result` never counts as success.
+ */
+export function readAnswer(answer: Record<string, unknown>): true | CommandRefusedError | undefined {
+  const command = String(answer.command);
+  const code = Number(answer.err_code) || undefined;
+  const result = answer.result === undefined ? undefined : String(answer.result).toLowerCase();
+  if (code !== undefined) {
+    const hex = code.toString(16).toUpperCase().padStart(8, "0");
+    const reason = [answer.reason, `error ${hex.slice(0, 4)}-${hex.slice(4)}`].filter(Boolean).join(", ");
+    return new CommandRefusedError(command, reason, code);
+  }
+  if (result === undefined) return undefined;
+  if (result === "success" || result === "ok") return true;
+  return new CommandRefusedError(command, String(answer.reason || result));
+}
 
 /**
  * Publishes a command (`{ print: {...} }` or `{ system: {...} }`) and waits for the printer's
@@ -137,11 +267,9 @@ export function sendCommand(
     onMessage: (message, finish) => {
       const answer = message[key];
       if (answer && answer.command === body.command && String(answer.sequence_id) === body.sequence_id) {
-        const result = String(answer.result ?? "success").toLowerCase();
-        if (result === "success" || result === "ok") return finish(null, { confirmed: true });
-        return finish(
-          new Error(`the printer refused "${String(body.command)}" (${String(answer.reason || result)})`),
-        );
+        const verdict = readAnswer(answer);
+        if (verdict instanceof Error) return finish(verdict);
+        if (verdict) return finish(null, { confirmed: true });
       }
       if (alsoConfirmedBy?.(message)) finish(null, { confirmed: true });
     },

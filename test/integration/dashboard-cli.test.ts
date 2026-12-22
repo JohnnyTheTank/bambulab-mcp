@@ -3,7 +3,7 @@ import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { runCli } from "../../src/cli.js";
 import { DASHBOARD_URI } from "../../src/tools/util.js";
-import { fakePrinters, IDLE_REPORT, PRINTING_REPORT } from "../fakes.js";
+import { fakePrinters, IDLE_REPORT, PRINTERS, PRINTING_REPORT } from "../fakes.js";
 import { type Connected, connect, type TestEnv, testEnv } from "../helpers.js";
 
 let t: TestEnv;
@@ -89,6 +89,46 @@ describe("cli", () => {
     });
     if (process.platform !== "win32") expect((await stat(t.printersFile)).mode & 0o777).toBe(0o600);
     expect(out.join("\n")).toMatch(/a1new answers: state RUNNING, 0.4 mm nozzle/);
+  });
+
+  it("--init offers the printers on the network and makes a found one prove itself", async () => {
+    t = await testEnv();
+    const fake = fakePrinters({ garage: IDLE_REPORT });
+    fake.announced.push(
+      { serial: PRINTERS.a1.serial, host: "192.168.1.50", model: "A1" },
+      { serial: "0390NEWSERIAL", host: "192.168.1.88", model: "P1S", name: "Garage" },
+    );
+    const asked: string[] = [];
+    const strict: unknown[] = [];
+    const report = fake.client.report;
+    fake.client.report = async (p, o) => {
+      strict.push(p.strictTls);
+      return report(p, o);
+    };
+    const answers = ["garage", "2", "1", "CODE", "", ""];
+    const out: string[] = [];
+    const code = await runCli(["--init"], {
+      config: t.config,
+      out: (s) => out.push(s),
+      ask: async (q) => {
+        asked.push(q);
+        return answers.shift() ?? "";
+      },
+      printers: fake.client,
+    });
+    expect(code).toBe(0);
+    expect(out.join("\n")).toMatch(/ {2}1\) P1S, "Garage", 192\.168\.1\.88, serial 0390NEWSERIAL/);
+    expect(out.join("\n")).toMatch(/enter a number from 1 to 1/);
+    expect(asked.join()).not.toMatch(/IP address|Serial number|Model/);
+    expect(strict).toEqual([true]);
+    const list = JSON.parse(await readFile(t.printersFile, "utf8"));
+    expect(list.garage).toEqual({
+      host: "192.168.1.88",
+      serial: "0390NEWSERIAL",
+      access_code: "CODE",
+      model: "P1S",
+      nozzle_mm: 0.6,
+    });
   });
 
   it("--init keeps the list when the printer does not answer and the user declines", async () => {

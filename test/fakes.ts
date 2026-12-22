@@ -6,6 +6,7 @@
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import type { CallOptions, PrinterClient } from "../src/printer/client.js";
+import type { Announcement } from "../src/printer/discover.js";
 import type { Listing } from "../src/printer/ftps.js";
 import type { Fan, PrintAction, StartPrintOptions } from "../src/printer/mqtt.js";
 import type { RawReport } from "../src/printer/status.js";
@@ -107,6 +108,12 @@ export function fakePrinters(reports: Record<string, RawReport | Error> = {}) {
   const files: Record<string, Listing> = {};
   /** Printers that send only part of their report. */
   const partial = new Set<string>();
+  /** What the printer reports next while somebody watches it; when it runs out, the time is up. */
+  const watched = new Map<string, (RawReport | Error | "time is up")[]>();
+  /** Printers that announce themselves on the network. */
+  const announced: Announcement[] = [];
+  /** Printers found at another address than the list says. */
+  const moved = new Map<string, string>();
   /** Files on the SD card with content, by "<printer>:<path>"; upload adds to it. */
   const card = new Map<string, Uint8Array>();
   const record = (method: string, p: PrinterEntry, ...args: unknown[]) =>
@@ -123,6 +130,20 @@ export function fakePrinters(reports: Record<string, RawReport | Error> = {}) {
       record("report", p);
       return { report: structuredClone(reportOf(p)), partial: partial.has(p.name) };
     },
+    watch: async (p, onReport) => {
+      record("watch", p);
+      const steps = watched.get(p.name) ?? [];
+      while (steps.length) {
+        const step = steps.shift()!;
+        if (step === "time is up") return;
+        if (step instanceof Error) throw step;
+        const next = { ...reportOf(p), ...step };
+        reports[p.name] = next;
+        if (onReport(structuredClone(next))) return;
+      }
+    },
+    discover: async () => announced,
+    movedTo: (p) => moved.get(p.name),
     setLight: async (p, on) => {
       reportOf(p);
       record("setLight", p, on);
@@ -183,7 +204,7 @@ export function fakePrinters(reports: Record<string, RawReport | Error> = {}) {
       record("deleteFile", p, remote);
     },
   };
-  return { client, calls, files, card, partial, reports };
+  return { client, calls, files, card, partial, reports, watched, announced, moved };
 }
 
 /** A sliced .gcode.3mf as Bambu Studio writes it, reduced to what the server reads. */

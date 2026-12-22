@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { explainPrinterError, redact } from "../../src/errors.js";
 import { cameraAuth, ffmpegArgs, parseFrame, rtspUrl } from "../../src/printer/camera.js";
 import { checkRemotePath, describeEntries, listDate, MAX_FILES_PER_FOLDER } from "../../src/printer/ftps.js";
+import { CommandRefusedError, readAnswer } from "../../src/printer/mqtt.js";
 
 describe("camera", () => {
   it("builds the 80-byte login", () => {
@@ -50,6 +51,27 @@ describe("errors", () => {
       /no answer from 192\.0\.2\.10/,
     );
     expect(explainPrinterError("a1", p, "/f", new Error("odd SECRET thing"))).toBe("a1: odd *** thing");
+  });
+});
+
+describe("answers to commands", () => {
+  it("knows a refusal without a result, as an A1 without Developer Mode sends it", () => {
+    const refused = readAnswer({ command: "project_file", sequence_id: "1", err_code: 84033543 });
+    expect(refused).toBeInstanceOf(CommandRefusedError);
+    expect((refused as Error).message).toBe('the printer refused "project_file" (error 0502-4007)');
+    const text = explainPrinterError("a1", { host: "192.0.2.10" }, "/f", refused);
+    expect(text).toMatch(/nothing was done.*Developer Mode.*open_in_bambu_studio/);
+  });
+
+  it("takes only a stated success as success", () => {
+    expect(readAnswer({ command: "pause", result: "success", reason: "" })).toBe(true);
+    expect(readAnswer({ command: "pause", result: "SUCCESS", err_code: 0 })).toBe(true);
+    expect(readAnswer({ command: "pause" })).toBeUndefined();
+    const failed = readAnswer({ command: "pause", result: "fail", reason: "busy" });
+    expect((failed as Error).message).toBe('the printer refused "pause" (busy)');
+    expect(explainPrinterError("a1", { host: "h" }, "/f", failed)).toBe(
+      'a1: the printer refused "pause" (busy)',
+    );
   });
 });
 

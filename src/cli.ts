@@ -5,6 +5,7 @@ import { createInterface } from "node:readline/promises";
 import { type Config, DEFAULT_PRINTERS_FILE } from "./config.js";
 import { explainPrinterError } from "./errors.js";
 import { type PrinterClient, realPrinterClient } from "./printer/client.js";
+import type { Announcement } from "./printer/discover.js";
 import { slicingFacts } from "./printer/status.js";
 import { PLATES, PRINTER_NAME, type PrinterConfig, PrinterSchema, studioModel } from "./printers.js";
 import { runSetupCheck, type SetupDeps } from "./tools/setup.js";
@@ -13,7 +14,8 @@ export const HELP = (version: string) => `bambulab-mcp-v2 ${version}
 
 Usage:
   bambulab-mcp-v2              Run the MCP server over stdio (this is what an MCP client starts)
-  bambulab-mcp-v2 --init       Add a printer to the printer list, step by step, with a connection test
+  bambulab-mcp-v2 --init       Add a printer to the printer list, step by step, with a connection test; finds the
+                               printers on this network
                                (also: --add-printer)
   bambulab-mcp-v2 --check      Print the setup report (same as the tool check_setup) and test every
                                printer; exit code 1 when something is missing
@@ -81,11 +83,40 @@ async function readExisting(file: string): Promise<Record<string, unknown>> {
   }
 }
 
+/** Lists the printers heard on the network that are not in the list yet and lets the user pick one. */
+async function chooseFound(
+  client: PrinterClient,
+  existing: Record<string, unknown>,
+  ask: (q: string) => Promise<string>,
+  out: (text: string) => void,
+): Promise<Announcement | undefined> {
+  out("Looking for printers on this network …");
+  const listed = new Set(Object.values(existing).map((p) => (p as { serial?: string } | null)?.serial));
+  const found = (await client.discover().catch(() => [])).filter((a) => !listed.has(a.serial));
+  if (!found.length) {
+    out("  No new printer found (switched off, or on another network). Enter its details by hand.");
+    return undefined;
+  }
+  found.forEach((a, i) => {
+    out(
+      `  ${i + 1}) ${[a.model ?? "unknown model", a.name && `"${a.name}"`, a.host, `serial ${a.serial}`].filter(Boolean).join(", ")}`,
+    );
+  });
+  for (;;) {
+    const answer = (await ask("Which one? Number, or Enter to type the details: ")).trim();
+    if (!answer) return undefined;
+    const chosen = /^\d+$/.test(answer) ? found[Number(answer) - 1] : undefined;
+    if (chosen) return chosen;
+    out(`  enter a number from 1 to ${found.length}`);
+  }
+}
+
 /** `--init`: asks for one printer, tests the connection and adds it to the printer list. */
 export async function initPrinter(deps: CliDeps): Promise<number> {
   const { config, out = console.log } = deps;
   // A list read from the former location is written to the new one, with the old entries.
   const file = config.legacyPrintersFile ? DEFAULT_PRINTERS_FILE() : config.printersFile;
+  const client = deps.printers ?? realPrinterClient(config);
   const terminal = deps.ask ? undefined : terminalAsk();
   const ask = deps.ask ?? terminal!.ask;
   try {
@@ -111,9 +142,11 @@ export async function initPrinter(deps: CliDeps): Promise<number> {
       out("Nothing changed.");
       return 1;
     }
-    const model = studioModel(await required("Model (A1, A1 mini, P1S, X1 Carbon, H2D, …): "));
-    const host = await required("IP address: ");
-    const serial = await required("Serial number: ");
+    const found = await chooseFound(client, existing, ask, out);
+    const model =
+      found?.model ?? studioModel(await required("Model (A1, A1 mini, P1S, X1 Carbon, H2D, …): "));
+    const host = found?.host ?? (await required("IP address: "));
+    const serial = found?.serial ?? (await required("Serial number: "));
     const access = await required("Access code: ");
     const note = (await ask("Note for the assistant (optional, e.g. 0.4 mm nozzle, AMS lite): ")).trim();
     const plateAnswer = (await ask(`Build plate (optional; ${PLATES.join(", ")}): `)).trim();
@@ -125,9 +158,12 @@ export async function initPrinter(deps: CliDeps): Promise<number> {
     if (plate) entry.plate = plate;
 
     out("\nConnecting …");
-    const client = deps.printers ?? realPrinterClient(config);
     try {
-      const { report } = await client.report({ name, ...entry }, { timeoutMs: 10_000 });
+      // A found address comes from the network: the printer there has to prove itself first.
+      const { report } = await client.report(
+        { name, ...entry, ...(found ? { strictTls: true } : {}) },
+        { timeoutMs: 10_000 },
+      );
       const facts = slicingFacts(report);
       if (facts.nozzle) entry.nozzle_mm = facts.nozzle;
       out(
