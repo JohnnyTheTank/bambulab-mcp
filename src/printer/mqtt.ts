@@ -217,6 +217,37 @@ export function watchReports(
 let sequence = Date.now() % 1_000_000_000;
 const nextSequence = () => String(++sequence);
 
+/** The printer has said no. `code` is its error code, when it sent one. */
+export class CommandRefusedError extends Error {
+  override name = "CommandRefusedError";
+  constructor(
+    command: string,
+    reason: string,
+    readonly code?: number,
+  ) {
+    super(`the printer refused "${command}" (${reason})`);
+  }
+}
+
+/**
+ * What the printer's answer to a command says: true (done), an error (refused), or undefined when it
+ * says neither. A refusal can come as an `err_code` alone, without `result`: an A1 answers that way
+ * to a start_print it does not accept, so a missing `result` never counts as success.
+ */
+export function readAnswer(answer: Record<string, unknown>): true | CommandRefusedError | undefined {
+  const command = String(answer.command);
+  const code = Number(answer.err_code) || undefined;
+  const result = answer.result === undefined ? undefined : String(answer.result).toLowerCase();
+  if (code !== undefined) {
+    const hex = code.toString(16).toUpperCase().padStart(8, "0");
+    const reason = [answer.reason, `error ${hex.slice(0, 4)}-${hex.slice(4)}`].filter(Boolean).join(", ");
+    return new CommandRefusedError(command, reason, code);
+  }
+  if (result === undefined) return undefined;
+  if (result === "success" || result === "ok") return true;
+  return new CommandRefusedError(command, String(answer.reason || result));
+}
+
 /**
  * Publishes a command (`{ print: {...} }` or `{ system: {...} }`) and waits for the printer's
  * answer with the same command and sequence id. `alsoConfirmedBy` accepts another message as
@@ -236,11 +267,9 @@ export function sendCommand(
     onMessage: (message, finish) => {
       const answer = message[key];
       if (answer && answer.command === body.command && String(answer.sequence_id) === body.sequence_id) {
-        const result = String(answer.result ?? "success").toLowerCase();
-        if (result === "success" || result === "ok") return finish(null, { confirmed: true });
-        return finish(
-          new Error(`the printer refused "${String(body.command)}" (${String(answer.reason || result)})`),
-        );
+        const verdict = readAnswer(answer);
+        if (verdict instanceof Error) return finish(verdict);
+        if (verdict) return finish(null, { confirmed: true });
       }
       if (alsoConfirmedBy?.(message)) finish(null, { confirmed: true });
     },

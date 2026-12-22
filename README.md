@@ -110,7 +110,7 @@ Names use `a-z`, `0-9`, `_` and `-`. Keep the file private (`chmod 600`): it hol
 
 - The printer and this computer must be on the same network, and the printer awake.
 - A new IP address is not a problem: when a printer does not answer, the server listens up to 6.5 seconds for its announcement and goes on at the new address. `printer_status` and `check_setup` then name the address to enter in the list. This needs incoming UDP on ports 2021 and 1990, which a firewall, a guest network or Docker can block.
-- Newer firmware lets third-party software on the LAN only with **LAN only mode** and **Developer mode** switched on (Settings → WLAN on the printer). Without them the printer refuses the connection although the access code is right.
+- **It answers, but refuses to print, pause or stop:** newer firmware takes commands from other software only with **LAN only mode** and **Developer mode** switched on (Settings → WLAN / Network on the printer). That cuts the printer off from the Bambu cloud and Handy. Without them status, camera and the SD card still work (tested on an A1); start the print from Bambu Studio with `open_in_bambu_studio`. The server reports the refusal.
 - The access code changes when you switch LAN only mode on or off: read it again on the screen.
 - `npx -y bambulab-mcp-v2 --check` tests every printer and says which one fails and why.
 
@@ -356,6 +356,7 @@ What went wrong once should not go wrong again: when you correct the assistant o
 - A printer with a new address is found only on the same network segment. The new address is kept until the server ends, not written to your printer list.
 - Fan values may be set again by the print's G-code at the next layer.
 - The RTSP camera (X1, H2, P2) needs ffmpeg and takes a few seconds per picture. RTSP, the H2 series with its two nozzles, AMS humidity, AMS HT and the newest models (H2C, X2D, H3C, P3C) are implemented from the protocol but not tested on hardware; reports are welcome.
+- Printing and control need Developer mode on newer firmware (see [The printer does not answer](#1-add-your-printers)). An A1 without it refused `start_print`; a successful start through this server has not been tested on hardware yet.
 - `start_print` does not start prints on printers with several nozzles (H2D, H2D Pro, H2C, X2D, H3C, P3C): the server does not send which nozzle prints which filament. Slicing for them works; start the print from Bambu Studio.
 - The printers send files slowly (about 200 KB/s on an A1 mini), so the check in `start_print` takes a while for a large file that this server did not upload.
 - Slicing is tested on macOS and, with the AppImage, on Linux. On Windows the command line is the same, but not verified; neither are `open_in_bambu_studio` and the default paths on Windows and Linux.
