@@ -47,6 +47,8 @@ export function exitReason(code: number): string | undefined {
 const WARNINGS: Record<string, string | undefined> = {
   the_actual_nozzle_hrc_smaller_than_the_required_nozzle_hrc:
     "The filament needs a harder nozzle than the printer has; it wears this one out.",
+  bed_temperature_too_high_than_filament:
+    "The bed is hotter than the temperature at which the filament gets soft. In a closed printer the nozzle can clog: leave the door or lid open.",
   smooth_timelapse_without_prime_tower:
     "Smooth timelapse is on but the prime tower is off, which can cause print defects.",
   activate_long_retraction_when_cut:

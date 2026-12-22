@@ -153,7 +153,7 @@ export function registerStudioTools(env: ToolEnv, known: string[]) {
           .enum(PLATES)
           .optional()
           .describe(
-            "Build plate. Default: the printer's plate from the printer list, else the model's default.",
+            "Build plate. Default: the printer's plate from the printer list, else the one a project names, else the model's default.",
           ),
         settings: z
           .record(

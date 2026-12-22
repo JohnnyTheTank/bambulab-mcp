@@ -232,11 +232,19 @@ describe("slice_model", () => {
     expect(crowded.text).toMatch(/Only 1 of 4 copies fit/);
     expect(c.runner.runs[1]).toEqual(expect.arrayContaining(["--repetitions", "4"]));
 
+    // A plate this printer does not have is replaced by its usual one.
+    const foreign = path.join(t.dir, "foreign.3mf");
+    await writeFile(foreign, projectFile([{ objects: 1, bed: "Some New Plate" }], a1));
+    const usual = await c.call("slice_model", { printer: "a1", file: foreign });
+    expect(usual.data!.plate).toBe("Textured PEI Plate");
+    expect(usual.text).toMatch(/names the build plate "Some New Plate".*sliced for the Textured PEI Plate/);
+    expect(path.basename(c.runner.runs[2]!.at(-1)!)).toBe("project.3mf");
+
     // a1mini: another bed, and the printer list names the plate that is on it.
     const mini = await c.call("slice_model", { printer: "a1mini", file });
     expect(mini.text).toMatch(/made for a Bambu Lab A1 with another bed, so its objects were arranged anew/);
     expect(mini.data!.plate).toBe("High Temp Plate");
-    const other = c.runner.runs[2]!;
+    const other = c.runner.runs[3]!;
     expect(other[other.indexOf("--arrange") + 1]).toBe("1");
     expect(path.basename(other.at(-1)!)).toBe("project.3mf");
   });

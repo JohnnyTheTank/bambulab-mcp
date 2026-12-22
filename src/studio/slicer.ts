@@ -417,15 +417,21 @@ export async function slice(job: SliceJob, deps: SliceDeps): Promise<SliceSummar
   // Without a plate type the command line slices for the Cool Plate, whose bed temperature is far
   // too low for the plates these printers ship with.
   const modelInfo = (lib.get(String(machine.printer_model ?? ""))?.data ?? {}) as Record<string, unknown>;
-  const plate =
-    job.plate ??
-    project.plateTypes[Math.max(0, plateNumber - 1)] ??
-    String(modelInfo.default_bed_type ?? "Textured PEI Plate");
-  if (!(PLATES as readonly string[]).includes(plate))
-    throw new UserError(`Unknown plate "${plate}". Use one of: ${PLATES.join(", ")}.`);
   const unsupported = String(modelInfo.not_support_bed_type ?? "")
     .split(";")
     .map((name) => name.trim());
+  // A project can come from a printer with other plates; "Default Plate" stands for the one in the settings.
+  const fits = (type: string | undefined) =>
+    type === undefined ||
+    type === "Default Plate" ||
+    ((PLATES as readonly string[]).includes(type) && !unsupported.includes(type));
+  const own = project.plateTypes[Math.max(0, plateNumber - 1)];
+  const plate =
+    job.plate ??
+    (own !== "Default Plate" && fits(own) ? own : undefined) ??
+    String(modelInfo.default_bed_type ?? "Textured PEI Plate");
+  if (!(PLATES as readonly string[]).includes(plate))
+    throw new UserError(`Unknown plate "${plate}". Use one of: ${PLATES.join(", ")}.`);
   if (unsupported.includes(plate)) {
     throw new UserError(
       `The ${String(machine.printer_model)} does not take the ${plate}. Use one of: ${PLATES.filter((name) => !unsupported.includes(name)).join(", ")}.`,
@@ -502,10 +508,16 @@ export async function slice(job: SliceJob, deps: SliceDeps): Promise<SliceSummar
     // The plate type a project names for its plates wins over the settings. When another one is on
     // the printer, the slice would heat the bed for the wrong plate, so a copy names the right one.
     let model = job.file;
-    if (job.plate && project.plateTypes.some((type) => type !== undefined && type !== job.plate)) {
+    const wrong = (type: string | undefined) =>
+      type !== undefined && type !== plate && (job.plate !== undefined || !fits(type));
+    if (project.plateTypes.some(wrong)) {
       model = path.join(work, "project.3mf");
+      if (!job.plate)
+        notes.push(
+          `The project names the build plate "${project.plateTypes.find(wrong)}", which is not known for this printer, so it was sliced for the ${plate}; \`plate\` names another one.`,
+        );
       const settings = await readEntryText(job.file, MODEL_SETTINGS);
-      await patchArchive(job.file, { [MODEL_SETTINGS]: replacePlateType(settings, job.plate) }, model);
+      await patchArchive(job.file, { [MODEL_SETTINGS]: replacePlateType(settings, plate) }, model);
     }
     // The layout of a project fits the bed it was made for; on another one the objects would lie outside.
     const otherBed =

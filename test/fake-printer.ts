@@ -3,7 +3,7 @@
  * TLS on free ports. It knows just enough for the server's own code to run against real sockets.
  */
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import type { AddressInfo, Socket } from "node:net";
 import os from "node:os";
 import path from "node:path";
@@ -25,26 +25,17 @@ export const hasOpenssl = (() => {
 export function selfSigned(): { key: string; cert: string } {
   const dir = mkdtempSync(path.join(os.tmpdir(), "bambulab-mcp-v2-tls-"));
   try {
-    const [key, cert] = [path.join(dir, "key.pem"), path.join(dir, "cert.pem")];
-    execFileSync(
-      "openssl",
-      [
-        "req",
-        "-x509",
-        "-newkey",
-        "rsa:2048",
-        "-nodes",
-        "-days",
-        "2",
-        "-subj",
-        "/CN=FAKE0001",
-        "-keyout",
-        key,
-        "-out",
-        cert,
-      ],
-      { stdio: "ignore" },
-    );
+    const [key, cert, config] = ["key.pem", "cert.pem", "cert.cnf"].map((name) => path.join(dir, name)) as [
+      string,
+      string,
+      string,
+    ];
+    // A file instead of -subj "/CN=…", which Git's openssl on Windows can take for a path.
+    writeFileSync(config, "[req]\ndistinguished_name=dn\nprompt=no\n[dn]\nCN=FAKE0001\n");
+    const files = ["-config", config, "-keyout", key, "-out", cert];
+    execFileSync("openssl", ["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "2", ...files], {
+      stdio: "ignore",
+    });
     return { key: readFileSync(key, "utf8"), cert: readFileSync(cert, "utf8") };
   } finally {
     rmSync(dir, { recursive: true, force: true });
