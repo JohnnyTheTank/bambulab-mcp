@@ -1,18 +1,46 @@
 /** Bambu Studio tools: slicing, the presets that fit a printer, reading a 3MF, opening a file in the window. */
 import { Buffer } from "node:buffer";
+import path from "node:path";
 import * as z from "zod/v4";
 import { UserError } from "../errors.js";
 import { learningsFor } from "../learnings.js";
-import { type LoadedSpool, loadedSpools, type SlicingFacts, slicingFacts } from "../printer/status.js";
+import { planSlots, spoolNotes } from "../printer/match.js";
+import {
+  type LoadedSpool,
+  loadedSpools,
+  type RawReport,
+  type SlicingFacts,
+  slicingFacts,
+} from "../printer/status.js";
 import { getPrinter, PLATES, studioModel } from "../printers.js";
 import { OPENABLE, openInBambuStudio } from "../studio/gui.js";
-import { describeInspection, inspect3mf } from "../studio/inspect.js";
+import { describeInspection, inspect3mf, type PlateInfo } from "../studio/inspect.js";
 import { listPresets } from "../studio/presets.js";
-import { MAX_FILAMENTS, MODEL_EXTENSIONS, slice } from "../studio/slicer.js";
-import { type Image, localPath, printerArg, READ, result, safe, type ToolEnv, WRITE } from "./util.js";
+import { MAX_COPIES, MAX_FILAMENTS, MODEL_EXTENSIONS, slice } from "../studio/slicer.js";
+import {
+  type Image,
+  localPath,
+  printerArg,
+  READ,
+  result,
+  safe,
+  type ToolEnv,
+  WRITE,
+  withHeartbeat,
+} from "./util.js";
 
 /** Short wait for the printer before slicing: its nozzle and loaded spool are nice to have, not needed. */
 const PROBE_TIMEOUT_MS = 5000;
+
+/** Spools that are too empty for a plate. Slots are planned as start_print does; what does not fit it reports. */
+function supplyNotes(plates: PlateInfo[], report: RawReport): string[] {
+  const useAms = (report.ams?.ams ?? []).length > 0;
+  return plates.flatMap((plate) =>
+    spoolNotes(plate.filaments, planSlots(plate.filaments, report, { useAms }).mapping, report).map((note) =>
+      plates.length > 1 ? `Plate ${plate.index}: ${note}` : note,
+    ),
+  );
+}
 
 const settingValue = z.union([z.string().max(500), z.number(), z.boolean()]);
 
@@ -30,11 +58,13 @@ export function registerStudioTools(env: ToolEnv, known: string[]) {
     const notes: string[] = [];
     let facts: SlicingFacts = {};
     let spools: LoadedSpool[] = [];
+    let live: RawReport | undefined;
     if (nozzleOverride === undefined) {
       try {
         const { report } = await env.printers.report(printer, { timeoutMs: PROBE_TIMEOUT_MS, signal });
         facts = slicingFacts(report);
         spools = loadedSpools(report);
+        live = report;
       } catch (e) {
         if ((e as Error)?.name === "AbortError") throw e;
         notes.push(
@@ -57,14 +87,14 @@ export function registerStudioTools(env: ToolEnv, known: string[]) {
         `${name} did not answer and has no "nozzle_mm" in ${config.printersFile}, so its nozzle is unknown.`,
       );
     }
-    return { printer, model: studioModel(printer.model), nozzle, facts, spools, notes };
+    return { printer, model: studioModel(printer.model), nozzle, facts, spools, live, notes };
   }
 
   server.registerTool(
     "slice_model",
     {
       title: "Slice a model",
-      description: `Bambu Studio: slices a model (STL, 3MF, STEP or OBJ) for one printer with Bambu Studio's command line and writes a .gcode.3mf (by default next to the model). It slices for the nozzle the printer reports and, unless told otherwise, for its loaded filament, its plate and the standard process of that nozzle; \`settings\` changes single process or filament settings, each checked against the result. Several filaments: \`filaments\` lists them; a 3MF keeps its own assignment of objects and colours to filament 1, 2, …, \`more_files\` adds STL, STEP or OBJ models with their own filament to the plate, and \`assemble\` joins them into one multi-colour object. An existing file is not replaced: the default name gets a number. The file keeps its settings when opened in Bambu Studio's window. Returns the presets used, print time and filament. Nothing is sent to the printer. list_presets shows what \`process\` and \`filament\` accept.`,
+      description: `Bambu Studio: slices a model (STL, 3MF, STEP or OBJ) for one printer with Bambu Studio's command line and writes a .gcode.3mf (by default next to the model). It slices for the nozzle the printer reports and, unless told otherwise, for its loaded filament, its plate and the standard process of that nozzle; \`settings\` changes single process or filament settings, each checked against the result. Several filaments: \`filaments\` lists them; a 3MF keeps its own assignment of objects and colours to filament 1, 2, …, \`more_files\` adds STL, STEP or OBJ models with their own filament to the plate, and \`assemble\` joins them into one multi-colour object. \`copies\`, \`scale\` and \`rotate\` multiply, resize and turn the model. A project saved by Bambu Studio keeps its plates and layout, and \`plate_number\` slices one of them; other models are arranged on the plate. An existing file is not replaced: the default name gets a number. The file keeps its settings when opened in Bambu Studio's window. Returns the presets used, print time and filament. Nothing is sent to the printer. list_presets shows what \`process\` and \`filament\` accept.`,
       inputSchema: z.object({
         printer: printerArg(known).describe("Which printer to slice for."),
         file: localPath(`model (${MODEL_EXTENSIONS.join(", ")})`),
@@ -139,6 +169,44 @@ export function registerStudioTools(env: ToolEnv, known: string[]) {
           .boolean()
           .optional()
           .describe("Let the slicer turn the model. Default false: it prints as modelled."),
+        plate_number: z
+          .number()
+          .int()
+          .min(1)
+          .max(36)
+          .optional()
+          .describe("Slice only this plate of a project saved by Bambu Studio. Default: all plates."),
+        copies: z
+          .number()
+          .int()
+          .min(1)
+          .max(MAX_COPIES)
+          .optional()
+          .describe(
+            "How often to print the model (with `more_files`: every one of them). Copies that do not fit on one plate go on further plates; those of a project have to fit on its plate. Default 1.",
+          ),
+        scale: z
+          .number()
+          .min(0.01)
+          .max(100)
+          .optional()
+          .describe("Size factor in all directions, e.g. 1.5 for 150 % or 25.4 for a model in inches."),
+        rotate: z
+          .object({
+            x: z.number().min(-360).max(360).optional(),
+            y: z.number().min(-360).max(360).optional(),
+            z: z.number().min(-360).max(360).optional(),
+          })
+          .optional()
+          .describe(
+            'Turn every object before slicing, in degrees around the x axis, then y, then z (up), e.g. {"x": 90} to lay a standing part on its back.',
+          ),
+        arrange: z
+          .boolean()
+          .optional()
+          .describe(
+            "Arrange the objects anew. Default: only where the file brings no layout, and when a project was made for another bed size.",
+          ),
         output: z
           .string()
           .max(4096)
@@ -158,7 +226,7 @@ export function registerStudioTools(env: ToolEnv, known: string[]) {
         env.presets(),
         machineFor(args.printer, signal),
       ]);
-      const summary = await slice(
+      const work = slice(
         {
           printerName: args.printer,
           model: machine.model,
@@ -175,11 +243,17 @@ export function registerStudioTools(env: ToolEnv, known: string[]) {
           plate: args.plate ?? machine.printer.plate,
           settings: args.settings,
           autoOrient: args.auto_orient,
+          plateNumber: args.plate_number,
+          copies: args.copies,
+          scale: args.scale,
+          rotate: args.rotate,
+          arrange: args.arrange,
           output: args.output,
           overwrite: args.overwrite,
         },
         { bin: location.bin, presets, timeoutMs: config.sliceTimeoutMs, run: env.runStudio, signal },
       );
+      const summary = await withHeartbeat(ctx, `Slicing ${path.basename(args.file)}`, work);
       const notes = [...machine.notes, ...(summary.notes ?? [])];
       if (!args.filament && !args.filaments && summary.filament_source === "the printer preset's default") {
         notes.push(
@@ -191,6 +265,9 @@ export function registerStudioTools(env: ToolEnv, known: string[]) {
         `Presets: ${summary.printer} · ${summary.process} · ${summary.filaments ? summary.filaments.map((f, i) => `${i + 1}: ${f}`).join(", ") : `${summary.filament} (${summary.filament_source})`} · ${summary.plate}.`,
       ];
       const plates = (await inspect3mf(summary.output)).plates.filter((p) => p.print_seconds !== undefined);
+      if (plates.length > 1 && (args.copies ?? 1) > 1)
+        notes.push(`The copies need ${plates.length} plates, each of them a print of its own.`);
+      if (machine.live) notes.push(...supplyNotes(plates, machine.live));
       const several = plates.length > 1 || plates.some((p) => p.filaments.length > 1);
       if (several) {
         for (const p of plates)
@@ -288,18 +365,28 @@ export function registerStudioTools(env: ToolEnv, known: string[]) {
           .boolean()
           .optional()
           .describe("Add the plate's thumbnail image (PNG). Default false."),
+        plate_number: z
+          .number()
+          .int()
+          .min(1)
+          .max(36)
+          .optional()
+          .describe("Which plate's thumbnail to show. Default: the first one the file holds."),
       }),
       annotations: READ,
     },
-    safe(async ({ file, include_preview }) => {
-      const info = await inspect3mf(file);
+    safe(async ({ file, include_preview, plate_number }) => {
+      const info = await inspect3mf(file, include_preview ? plate_number : undefined);
       const { thumbnail, ...data } = info;
       const message = describeInspection(info);
       const images: Image[] =
         include_preview && thumbnail
           ? [{ data: Buffer.from(thumbnail.png).toString("base64"), mimeType: "image/png" }]
           : [];
-      const tail = include_preview && !thumbnail ? "\nThe file holds no thumbnail." : "";
+      const tail =
+        include_preview && !thumbnail
+          ? `\nThe file holds no thumbnail${plate_number ? ` of plate ${plate_number}` : ""}.`
+          : "";
       return result(
         message + tail,
         { ...data, ...(thumbnail ? { thumbnail: thumbnail.entry } : {}) },

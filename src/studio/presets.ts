@@ -315,6 +315,8 @@ export class PresetLibrary {
     out.from = "User";
     out.inherits = this.systemName(name);
     out.name = name;
+    // Filaments the user created inherit nothing, and saved presets do not say what they are.
+    out.type ??= this.get(name)?.kind;
     delete out.instantiation;
     delete out.setting_id;
     delete out.is_custom_defined;

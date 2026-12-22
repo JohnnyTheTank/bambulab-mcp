@@ -90,6 +90,35 @@ export interface SlotPlan {
   notes: string[];
 }
 
+/** The percentage a printer measures stands for up to 10 g on a full 1 kg spool. */
+const SPOOL_TOLERANCE_G = 10;
+
+/**
+ * Spools that hold less than the plate needs, or about as much. Only spools with a Bambu tag are
+ * measured, so nothing is said about others. A hint, not a check: the numbers are not exact.
+ */
+export function spoolNotes(filaments: FileFilament[], mapping: number[], report: RawReport): string[] {
+  const spools = [...loadedSpools(report), externalMaterial(report)].filter((s) => s !== undefined);
+  const needs = new Map<number, number>();
+  for (const f of filaments) {
+    const slot = mapping[f.id - 1] ?? -1;
+    if (slot >= 0 && f.used_g) needs.set(slot, (needs.get(slot) ?? 0) + f.used_g);
+  }
+  return [...needs].flatMap(([slot, grams]) => {
+    const spool = spools.find((s) => s.id === slot);
+    const left = spool?.remaining_g;
+    if (!spool || left === undefined || grams < left - SPOOL_TOLERANCE_G) return [];
+    const spare = spools.find(
+      (s) => s.id !== slot && s.id < 254 && s.filamentId === spool.filamentId && s.color === spool.color,
+    );
+    const refill = spare ? ` With AMS auto refill the printer goes on from ${slotName(spare.id)}.` : "";
+    const need = Math.round(grams * 10) / 10;
+    return [
+      `${spoolName(spool)} holds about ${left} g and the print needs ${need} g: it ${grams > left ? "will probably" : "may"} run out.${refill}`,
+    ];
+  });
+}
+
 /**
  * Finds the slot for every filament the plate uses, or checks the given `mapping`. Only slots with
  * the right material count; the closest pair of colours is matched first, then the next closest.

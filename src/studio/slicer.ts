@@ -14,7 +14,7 @@ import path from "node:path";
 import { UserError } from "../errors.js";
 import type { LoadedSpool } from "../printer/status.js";
 import { PLATES, type Plate } from "../printers.js";
-import { patchArchive, readArchive } from "./archive.js";
+import { patchArchive, readArchive, readEntryText } from "./archive.js";
 import { decodeXml, exitReason, sliceWarnings } from "./messages.js";
 import { METADATA_KEYS, type PresetLibrary } from "./presets.js";
 
@@ -98,6 +98,13 @@ export function printDuration(seconds: unknown): string | undefined {
   return hours > 0 ? `${hours} h ${minutes} min` : `${minutes} min`;
 }
 
+/** Every plate of a project gets this plate type, whatever it named before. */
+export function replacePlateType(modelSettings: string, plate: string): string {
+  return modelSettings.replace(/<plate>[\s\S]*?<\/plate>/g, (block) =>
+    withPlateType(block.replace(/^\s*<metadata key="bed_type"[^>]*>\r?\n?/gm, ""), plate),
+  );
+}
+
 /**
  * Writes the plate type into the plate of model_settings.config, unless it already names one.
  * Bambu Studio's window otherwise takes the plate it used last with that printer.
@@ -142,6 +149,16 @@ export interface SliceJob {
   /** Process or filament settings to change. */
   settings?: Record<string, SettingInput>;
   autoOrient?: boolean;
+  /** Slice only this plate of a Bambu Studio project. */
+  plateNumber?: number;
+  /** How often everything is printed. */
+  copies?: number;
+  /** Size factor, 1 = as modelled. */
+  scale?: number;
+  /** Degrees around each axis, x first, then y, then z. */
+  rotate?: { x?: number; y?: number; z?: number };
+  /** Arrange the plate anew. Default: only where the file brings no layout of its own. */
+  arrange?: boolean;
   /** Where to write the sliced file; default next to the model. */
   output?: string;
   /** Replace an existing output file. */
@@ -188,10 +205,14 @@ async function checkModelFile(file: string) {
   }
 }
 
-export function defaultOutput(file: string, printerName: string): string {
+export function defaultOutput(file: string, printerName: string, plate?: number): string {
   const ext = path.extname(file);
-  return path.join(path.dirname(file), `${path.basename(file, ext)}-${printerName}.gcode.3mf`);
+  const part = plate === undefined ? "" : `-plate${plate}`;
+  return path.join(path.dirname(file), `${path.basename(file, ext)}${part}-${printerName}.gcode.3mf`);
 }
+
+/** Bambu Studio copies more, but no plate holds them. */
+export const MAX_COPIES = 200;
 
 /** Bambu's own limit: four AMS units with four slots. */
 export const MAX_FILAMENTS = 16;
@@ -217,16 +238,81 @@ export function filamentColors(
   });
 }
 
-/** The filament colours of a 3MF that Bambu Studio saved; empty for every other model. */
-async function projectColors(file: string): Promise<string[]> {
-  if (!/\.3mf$/i.test(file)) return [];
-  try {
-    const entries = await readArchive(file, (n) => n === PROJECT_SETTINGS);
-    const settings = JSON.parse(new TextDecoder().decode(entries[PROJECT_SETTINGS]));
-    return ([] as unknown[]).concat(settings.filament_colour ?? []).map(String);
-  } catch {
-    return []; // No project settings, or not a ZIP file: slicing reports the latter.
+interface Project {
+  /** Filament colours; empty when the file has none. */
+  colors: string[];
+  /**
+   * How many objects each plate of a project saved by Bambu Studio prints; empty for every other
+   * model. Only these projects have plates and keep their layout.
+   */
+  plates: number[];
+  /** The build plate type per plate, where the project names one; it wins over the settings. */
+  plateTypes: (string | undefined)[];
+  /** The printer the project was made for, and its bed as the presets write it. */
+  printer?: string;
+  bed?: string;
+}
+
+const MODEL = "3D/3dmodel.model";
+const bedOf = (settings: Record<string, unknown>) =>
+  settings.printable_area === undefined ? undefined : String(settings.printable_area);
+
+/** Objects per plate, without the ones that are set to "not printable". */
+export function plateObjects(modelSettings: string, model: string): number[] {
+  const items = new Map<string, boolean[]>();
+  for (const [tag] of model.matchAll(/<item\b[^>]*>/g)) {
+    const id = /\bobjectid="([^"]*)"/.exec(tag)?.[1] ?? "";
+    items.set(id, [...(items.get(id) ?? []), !/\bprintable="0"/.test(tag)]);
   }
+  return [...modelSettings.matchAll(/<plate>[\s\S]*?<\/plate>/g)].map(
+    ([plate]) =>
+      [...plate.matchAll(/<model_instance>[\s\S]*?<\/model_instance>/g)].filter(([instance]) => {
+        const id = xmlAttribute(instance, "object_id") ?? "";
+        return items.get(id)?.[Number(xmlAttribute(instance, "instance_id") ?? 0)] ?? true;
+      }).length,
+  );
+}
+
+/** What a 3MF brings along besides its shapes. */
+async function readProject(file: string): Promise<Project> {
+  const project: Project = { colors: [], plates: [], plateTypes: [] };
+  if (!/\.3mf$/i.test(file)) return project;
+  try {
+    const entries = await readArchive(file, (n) => [PROJECT_SETTINGS, MODEL_SETTINGS, MODEL].includes(n));
+    const text = (name: string) => new TextDecoder().decode(entries[name]);
+    // The command line tells its own projects from other 3MF files by the same line.
+    if (/<metadata name="Application">BambuStudio-/.test(text(MODEL))) {
+      project.plates = plateObjects(text(MODEL_SETTINGS), text(MODEL));
+      if (!project.plates.length) project.plates = [0];
+      project.plateTypes = [...text(MODEL_SETTINGS).matchAll(/<plate>[\s\S]*?<\/plate>/g)].map(([block]) =>
+        xmlAttribute(block, "bed_type"),
+      );
+    }
+    const settings = JSON.parse(text(PROJECT_SETTINGS)) as Record<string, unknown>;
+    project.colors = ([] as unknown[]).concat(settings.filament_colour ?? []).map(String);
+    if (typeof settings.printer_model === "string") project.printer = settings.printer_model;
+    project.bed = bedOf(settings);
+  } catch {
+    // No project settings, or not a ZIP file: slicing reports the latter.
+  }
+  return project;
+}
+
+/**
+ * How the command line makes copies depends on the file: `--clone-objects` for STL, STEP and OBJ
+ * (refused when a 3MF is involved), `--repetitions` for one plate of a Bambu Studio project, and any
+ * other 3MF is loaded several times.
+ */
+function copyArguments(
+  copies: number,
+  files: string[],
+  project: Project,
+): { options: string[]; files: string[] } {
+  if (copies <= 1) return { options: [], files };
+  if (project.plates.length) return { options: ["--repetitions", String(copies)], files };
+  if (/\.3mf$/i.test(files[0]!))
+    return { options: [], files: Array.from({ length: copies }, () => files[0]!) };
+  return { options: ["--clone-objects", files.map(() => copies).join(",")], files };
 }
 
 const exists = (file: string) =>
@@ -234,6 +320,9 @@ const exists = (file: string) =>
     () => true,
     () => false,
   );
+
+/** Exit codes that can come from where the objects lie. */
+const LAYOUT_ERRORS = new Set([-50, -52, -63, -64, -101, -102, -104, -105]);
 
 /** "part-a1.gcode.3mf" → "part-a1-2.gcode.3mf" */
 const numbered = (output: string, n: number) =>
@@ -274,7 +363,29 @@ export async function slice(job: SliceJob, deps: SliceDeps): Promise<SliceSummar
     throw new UserError(
       "more_files combines STL, STEP and OBJ models. A 3MF is a plate of its own: slice it alone.",
     );
-  const output = path.resolve(job.output ?? defaultOutput(job.file, job.printerName));
+  const project = await readProject(job.file);
+  const copies = job.copies ?? 1;
+  if (job.plateNumber !== undefined) {
+    if (!project.plates.length)
+      throw new UserError(
+        `\`plate_number\` chooses a plate of a project saved by Bambu Studio; ${path.basename(job.file)} is none.`,
+      );
+    if (job.plateNumber > project.plates.length)
+      throw new UserError(
+        `${path.basename(job.file)} has ${project.plates.length} plate${project.plates.length === 1 ? "" : "s"}, no plate ${job.plateNumber}.`,
+      );
+  }
+  if (copies > 1 && job.assemble)
+    throw new UserError(
+      "`assemble` makes one object of all files, and Bambu Studio does not copy it. Leave out `copies` and slice the result, or add copies in Bambu Studio's window.",
+    );
+  if (copies > 1 && project.plates.length > 1 && job.plateNumber === undefined)
+    throw new UserError(
+      `${path.basename(job.file)} has ${project.plates.length} plates. Name the one to copy with \`plate_number\`.`,
+    );
+  // Copies need the plate by its number, also when there is only one.
+  const plateNumber = job.plateNumber ?? (copies > 1 && project.plates.length === 1 ? 1 : 0);
+  const output = path.resolve(job.output ?? defaultOutput(job.file, job.printerName, job.plateNumber));
   if (!/\.gcode\.3mf$/i.test(output)) throw new UserError('The output file has to end in ".gcode.3mf".');
   if (job.output && !job.overwrite && (await exists(output))) throw taken(output);
 
@@ -306,7 +417,10 @@ export async function slice(job: SliceJob, deps: SliceDeps): Promise<SliceSummar
   // Without a plate type the command line slices for the Cool Plate, whose bed temperature is far
   // too low for the plates these printers ship with.
   const modelInfo = (lib.get(String(machine.printer_model ?? ""))?.data ?? {}) as Record<string, unknown>;
-  const plate = job.plate ?? String(modelInfo.default_bed_type ?? "Textured PEI Plate");
+  const plate =
+    job.plate ??
+    project.plateTypes[Math.max(0, plateNumber - 1)] ??
+    String(modelInfo.default_bed_type ?? "Textured PEI Plate");
   if (!(PLATES as readonly string[]).includes(plate))
     throw new UserError(`Unknown plate "${plate}". Use one of: ${PLATES.join(", ")}.`);
   const unsupported = String(modelInfo.not_support_bed_type ?? "")
@@ -323,7 +437,7 @@ export async function slice(job: SliceJob, deps: SliceDeps): Promise<SliceSummar
   const colors = filamentColors(
     filamentFlats.map((flat) => (typeof flat.filament_id === "string" ? flat.filament_id : undefined)),
     job.spools,
-    await projectColors(job.file),
+    project.colors,
   );
   const filamentConfigs = filaments.map((f, i) => {
     const config = lib.forCommandLine(filamentFlats[i]!, f.name);
@@ -370,6 +484,7 @@ export async function slice(job: SliceJob, deps: SliceDeps): Promise<SliceSummar
     expected.push({ key, wanted: changed[key], filament: 0 });
   }
 
+  const notes: string[] = [];
   await mkdir(path.dirname(output), { recursive: true });
 
   const work = await mkdtemp(path.join(os.tmpdir(), "bambulab-mcp-v2-slice-"));
@@ -384,6 +499,26 @@ export async function slice(job: SliceJob, deps: SliceDeps): Promise<SliceSummar
       filamentFiles.push(await write(`filament_${i + 1}.json`, config));
     // One filament per input file. A 3MF brings its own assignment, unless the caller names one.
     const assign = files.some((f) => f.filament !== undefined);
+    // The plate type a project names for its plates wins over the settings. When another one is on
+    // the printer, the slice would heat the bed for the wrong plate, so a copy names the right one.
+    let model = job.file;
+    if (job.plate && project.plateTypes.some((type) => type !== undefined && type !== job.plate)) {
+      model = path.join(work, "project.3mf");
+      const settings = await readEntryText(job.file, MODEL_SETTINGS);
+      await patchArchive(job.file, { [MODEL_SETTINGS]: replacePlateType(settings, job.plate) }, model);
+    }
+    // The layout of a project fits the bed it was made for; on another one the objects would lie outside.
+    const otherBed =
+      project.plates.length > 0 &&
+      project.bed !== undefined &&
+      project.bed !== (bedOf(machine) ?? project.bed);
+    const arrange = job.arrange || otherBed;
+    if (otherBed && !job.arrange)
+      notes.push(
+        `The project was made for a ${project.printer ?? "printer"} with another bed, so its objects were arranged anew.`,
+      );
+    const copied = copyArguments(copies, [model, ...files.slice(1).map((f) => f.file)], project);
+    const { x = 0, y = 0, z = 0 } = job.rotate ?? {};
     const args = [
       "--datadir",
       path.join(work, "data"),
@@ -392,19 +527,26 @@ export async function slice(job: SliceJob, deps: SliceDeps): Promise<SliceSummar
       "--load-filaments",
       filamentFiles.join(";"),
       ...(assign ? ["--load-filament-ids", files.map((f) => f.filament ?? 1).join(",")] : []),
+      // 2: a Bambu Studio project keeps its layout, everything else is arranged.
       "--arrange",
-      "1",
+      arrange ? "1" : "2",
       "--orient",
       job.autoOrient ? "1" : "0",
       "--ensure-on-bed",
+      // Carried out in this order: joined first, so the parts turn and grow together.
       ...(job.assemble ? ["--assemble"] : []),
+      ...(x ? ["--rotate-x", String(x)] : []),
+      ...(y ? ["--rotate-y", String(y)] : []),
+      ...(z ? ["--rotate", String(z)] : []),
+      ...(job.scale !== undefined && job.scale !== 1 ? ["--scale", String(job.scale)] : []),
+      ...copied.options,
       "--slice",
-      "0",
+      String(plateNumber),
       "--outputdir",
       work,
       "--export-3mf",
       "sliced.gcode.3mf",
-      ...files.map((f) => f.file),
+      ...copied.files,
     ];
     // The command line drops a result.json into its working folder, so it runs in the temporary one.
     const run = await (deps.run ?? runStudio)(deps.bin, args, {
@@ -428,15 +570,21 @@ export async function slice(job: SliceJob, deps: SliceDeps): Promise<SliceSummar
     const sliced = path.join(work, "sliced.gcode.3mf");
     if (run.code !== 0 || Number(result.return_code ?? 0) !== 0 || !existsSync(sliced)) {
       const code = Number(result.return_code ?? 0) || run.code;
+      // Bambu Studio's own texts are written for uploads to MakerWorld.
       const detail =
-        result.error_string && result.error_string !== "Success." ? result.error_string : exitReason(code);
+        exitReason(code) ??
+        (result.error_string && result.error_string !== "Success." ? result.error_string : undefined);
+      const hint =
+        project.plates.length && !arrange && LAYOUT_ERRORS.has(code > 0 ? code - 256 : code)
+          ? " The project kept its layout; arrange: true places the objects anew."
+          : "";
       const lastLines = log
         .split("\n")
         .filter((line) => /error|fail/i.test(line))
         .slice(-3)
         .join(" | ");
       throw new UserError(
-        `Bambu Studio could not slice the model for ${machineName}: ${detail ?? `exit code ${code}`}.${lastLines ? ` Log: ${lastLines.slice(0, 600)}` : ""}`,
+        `Bambu Studio could not slice the model for ${machineName}: ${detail ?? `exit code ${code}`}.${hint}${lastLines ? ` Log: ${lastLines.slice(0, 600)}` : ""}`,
       );
     }
 
@@ -445,13 +593,25 @@ export async function slice(job: SliceJob, deps: SliceDeps): Promise<SliceSummar
     );
     const decoder = new TextDecoder();
     const entryText = (name: string) => (entries[name] ? decoder.decode(entries[name]) : "");
+    // Copies of a project that do not fit are left out without a word.
+    const wantedObjects = project.plates[plateNumber - 1];
+    if (copies > 1 && wantedObjects) {
+      const got = [...entryText(SLICE_INFO).matchAll(/<object [^>]*>/g)].length;
+      if (got < wantedObjects * copies)
+        throw new UserError(
+          `Only ${Math.floor(got / wantedObjects)} of ${copies} copies fit on the plate. Ask for fewer copies, or slice twice.`,
+        );
+      if (got > wantedObjects * copies)
+        throw new UserError(
+          `Bambu Studio put ${got} objects on the plate instead of ${wantedObjects * copies}: it miscounts objects that already are on the plate several times. Set the copies in Bambu Studio's window (open_in_bambu_studio).`,
+        );
+    }
     let used: Record<string, unknown>;
     try {
       used = JSON.parse(entryText(PROJECT_SETTINGS));
     } catch {
       throw new UserError("The sliced file holds no readable settings, so they could not be checked.");
     }
-    const notes: string[] = [];
     // A project can bring more filaments than were given; those keep what the command line wrote.
     const names = ([] as unknown[]).concat(used.filament_settings_id ?? filaments.map((f) => f.name));
     for (const { key, wanted, filament: number } of expected) {

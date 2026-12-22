@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { machineProblems, planSlots, sameGcode } from "../../src/printer/match.js";
+import { machineProblems, planSlots, sameGcode, spoolNotes } from "../../src/printer/match.js";
 import {
   amsStatus,
   hotends,
@@ -8,6 +8,7 @@ import {
   slotId,
   slotName,
 } from "../../src/printer/status.js";
+import { CALIBRATION_REPORT } from "../fakes.js";
 
 describe("machineProblems", () => {
   it("compares model and nozzle and accepts printers with the same G-code", () => {
@@ -103,6 +104,23 @@ describe("slots", () => {
       ).mapping;
     expect(plan("#000000")).toEqual([1]);
     expect(plan("#FFFFFF")).toEqual([2]);
+  });
+
+  it("tells when a measured spool holds too little, for all filaments it feeds together", () => {
+    const f = (id: number, used_g: number) => ({ id, type: "PLA", used_g });
+    // Slot 1 holds about 260 g.
+    expect(spoolNotes([f(1, 240)], [0], CALIBRATION_REPORT)).toEqual([]);
+    expect(spoolNotes([f(1, 255.04)], [0], CALIBRATION_REPORT)).toEqual([
+      "AMS 1 slot 1 (PLA #000000) holds about 260 g and the print needs 255 g: it may run out.",
+    ]);
+    expect(spoolNotes([f(1, 200), f(2, 90)], [0, 0], CALIBRATION_REPORT)[0]).toMatch(
+      /needs 290 g: it will probably run out\.$/,
+    );
+    expect(spoolNotes([f(1, 999)], [254], CALIBRATION_REPORT)).toEqual([]);
+    const ams = CALIBRATION_REPORT.ams!.ams![0]!;
+    const twin = { ...ams.tray![0]!, id: "3", tag_uid: "0000000000000000" };
+    const report = { ams: { ams: [{ ...ams, tray: [...ams.tray!.slice(0, 3), twin] }] } };
+    expect(spoolNotes([f(1, 300)], [0], report)[0]).toMatch(/auto refill .* goes on from AMS 1 slot 4/);
   });
 
   it("does not print several filaments from the external spool", () => {

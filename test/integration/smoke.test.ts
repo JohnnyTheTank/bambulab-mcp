@@ -4,14 +4,16 @@
  * missing one a failure. Printers stay fake.
  */
 import { existsSync, readdirSync, readFileSync } from "node:fs";
-import { writeFile } from "node:fs/promises";
+import { copyFile, mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { loadConfig } from "../../src/config.js";
 import type { RawReport } from "../../src/printer/status.js";
+import { makeArchive, patchArchive, readEntryText } from "../../src/studio/archive.js";
 import { parseHmsFile } from "../../src/studio/hms.js";
 import { inspect3mf } from "../../src/studio/inspect.js";
 import { locateBambuStudio } from "../../src/studio/locate.js";
+import { PresetLibrary } from "../../src/studio/presets.js";
 import { IDLE_REPORT, PRINTERS } from "../fakes.js";
 import { type Connected, connect, type TestEnv, testEnv } from "../helpers.js";
 
@@ -21,30 +23,58 @@ if (process.env.BAMBU_SMOKE_REQUIRED === "1" && !real)
 
 type Box = [x: number, y: number, z: number, w: number, d: number, h: number];
 
+const TRIANGLES = (
+  [
+    [0, 2, 3, 1],
+    [4, 5, 7, 6],
+    [0, 1, 5, 4],
+    [2, 6, 7, 3],
+    [0, 4, 6, 2],
+    [1, 3, 7, 5],
+  ] as [number, number, number, number][]
+).flatMap(([a, b, c, d]) => [
+  [a, b, c],
+  [a, c, d],
+]);
+const corner = ([x, y, z, w, d, h]: Box, i: number) => [
+  x + (i & 1 ? w : 0),
+  y + (i & 2 ? d : 0),
+  z + (i & 4 ? h : 0),
+];
+
 /** An ASCII STL of boxes. */
 function stl(...boxes: Box[]): string {
-  const facets: string[] = [];
-  for (const [x, y, z, w, d, h] of boxes) {
-    const v = (i: number) => `${x + (i & 1 ? w : 0)} ${y + (i & 2 ? d : 0)} ${z + (i & 4 ? h : 0)}`;
-    const quads = [
-      [0, 2, 3, 1],
-      [4, 5, 7, 6],
-      [0, 1, 5, 4],
-      [2, 6, 7, 3],
-      [0, 4, 6, 2],
-      [1, 3, 7, 5],
-    ];
-    for (const [a, b, c, d2] of quads as [number, number, number, number][])
-      for (const tri of [
-        [a, b, c],
-        [a, c, d2],
-      ])
-        facets.push(
-          `facet normal 0 0 0\nouter loop\n${tri.map((i) => `vertex ${v(i)}`).join("\n")}\nendloop\nendfacet`,
-        );
-  }
+  const facets = boxes.flatMap((box) =>
+    TRIANGLES.map(
+      (tri) =>
+        `facet normal 0 0 0\nouter loop\n${tri.map((i) => `vertex ${corner(box, i).join(" ")}`).join("\n")}\nendloop\nendfacet`,
+    ),
+  );
   return `solid s\n${facets.join("\n")}\nendsolid s\n`;
 }
+
+/** A 3MF of one box as other programs write it, e.g. OpenSCAD. */
+function foreign3mf(box: Box): Uint8Array {
+  const vertices = Array.from({ length: 8 }, (_, i) => {
+    const [x, y, z] = corner(box, i);
+    return `<vertex x="${x}" y="${y}" z="${z}"/>`;
+  }).join("");
+  const triangles = TRIANGLES.map(([a, b, c]) => `<triangle v1="${a}" v2="${b}" v3="${c}"/>`).join("");
+  const type = "application/vnd.";
+  return makeArchive({
+    "[Content_Types].xml": `<?xml version="1.0" encoding="UTF-8"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="${type}openxmlformats-package.relationships+xml"/><Default Extension="model" ContentType="${type}ms-package.3dmanufacturing-3dmodel+xml"/></Types>`,
+    "_rels/.rels": `<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Target="/3D/3dmodel.model" Id="rel0" Type="http://schemas.microsoft.com/3dmanufacturing/2013/01/3dmodel"/></Relationships>`,
+    "3D/3dmodel.model": `<?xml version="1.0" encoding="UTF-8"?><model unit="millimeter" xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02"><resources><object id="1" type="model"><mesh><vertices>${vertices}</vertices><triangles>${triangles}</triangles></mesh></object></resources><build><item objectid="1"/></build></model>`,
+  });
+}
+
+const MODEL = "3D/3dmodel.model";
+const ITEM = /(<item [^>]*transform="(?:\S+ ){9})(\S+) (\S+) ([^"]*)"/g;
+/** Where the objects of a project lie: x and y of each. */
+const places = async (file: string) =>
+  [...(await readEntryText(file, MODEL)).matchAll(ITEM)].map((m) => [Number(m[2]), Number(m[3])]);
+/** What prints on each plate. */
+const objects = async (file: string) => (await inspect3mf(file)).plates.map((p) => p.objects.length);
 
 const report = (nozzle: string, slots: [string, string, string][] = []): RawReport => ({
   ...IDLE_REPORT,
@@ -188,6 +218,101 @@ describe.skipIf(!real)("with the real Bambu Studio", { timeout: 180_000 }, () =>
       expect(r.text).not.toMatch(/asked for/);
       expect(r.data!.printer).toBe(name);
     }
+  });
+
+  /** Slices for the A1 and returns the file. */
+  const sliced = async (args: Record<string, unknown>) => {
+    const r = await c.call("slice_model", { printer: "a1", ...args });
+    expect(r.isError, r.text).toBe(false);
+    return r.data!.output as string;
+  };
+  /** A project like one saved in Bambu Studio's window, from a sliced file. */
+  const project = async (name: string, from: string) => {
+    const file = path.join(t.dir, `${name}.3mf`);
+    await copyFile(from, file);
+    return file;
+  };
+
+  it("makes copies of STL and other 3MF files, resizes and turns them", async () => {
+    expect(await objects(await sliced({ file: cube, copies: 3 }))).toEqual([3]);
+    const hook = path.join(t.dir, "hook.3mf");
+    await writeFile(hook, foreign3mf([0, 0, 0, 20, 10, 5]));
+    expect(await objects(await sliced({ file: hook, copies: 3 }))).toEqual([3]);
+    // 20 × 10 × 5 mm on its long side and half as big again: 15 mm high, in layers of 0.2 mm.
+    const turned = await sliced({
+      file: hook,
+      rotate: { x: 90 },
+      scale: 1.5,
+      settings: { layer_height: 0.2 },
+    });
+    const gcode = await readEntryText(turned, "Metadata/plate_1.gcode");
+    expect(gcode).toMatch(/max_z_height: 15\.00/);
+  });
+
+  it("keeps the layout of a project, and arranges it when asked or for another bed", async () => {
+    const file = await project("own-layout", await sliced({ file: cube, copies: 2 }));
+    const spots = ["40 200", "150 60"];
+    let n = 0;
+    const model = (await readEntryText(file, MODEL)).replace(
+      ITEM,
+      (_, start, _x, _y, z) => `${start}${spots[n++]} ${z}"`,
+    );
+    await patchArchive(file, { [MODEL]: model });
+    // The slicer names the middle of an object, the file its corner: the distance stays.
+    const distance = async (f: string) => {
+      const [a, b] = await places(f);
+      return [b![0]! - a![0]!, b![1]! - a![1]!].map(Math.round);
+    };
+    expect(await distance(await sliced({ file }))).toEqual([110, -140]);
+    expect(await distance(await sliced({ file, arrange: true }))).not.toEqual([110, -140]);
+    const mini = await c.call("slice_model", { printer: "a1mini", file });
+    expect(mini.isError, mini.text).toBe(false);
+    expect(mini.text).toMatch(/arranged anew/);
+    expect(await objects(await sliced({ file, copies: 3 }))).toEqual([6]);
+  });
+
+  it("slices one plate of a project, and says when copies do not fit", async () => {
+    const wide = path.join(t.dir, "wide.stl");
+    await writeFile(wide, stl([0, 0, 0, 200, 200, 0.4]));
+    const file = await project("two-plates", await sliced({ file: wide, copies: 2 }));
+    const second = await inspect3mf(await sliced({ file, plate_number: 2 }));
+    expect(second.plates.map((p) => p.index)).toEqual([2]);
+    const all = await inspect3mf(await sliced({ file }));
+    expect(all.plates.map((p) => p.index)).toEqual([1, 2]);
+    const crowded = await c.call("slice_model", { printer: "a1", file, plate_number: 2, copies: 2 });
+    expect(crowded.text).toMatch(/Only 1 of 2 copies fit/);
+  });
+
+  it("heats the bed for the plate that is asked for, not the one the project names", async () => {
+    const file = await project("other-plate", await sliced({ file: cube, plate: "Textured PEI Plate" }));
+    const out = await sliced({ file, plate: "Supertack Plate", filament: "Bambu PLA Basic" });
+    const gcode = await readEntryText(out, "Metadata/plate_1.gcode");
+    expect(gcode).toMatch(/^; curr_bed_type = Supertack Plate$/m);
+    expect((await inspect3mf(out)).plate_type).toBe("Supertack Plate");
+  });
+
+  it("slices with a filament the user created", async () => {
+    const userPresets = path.join(t.dir, "user");
+    const base = path.join(userPresets, "1", "filament", "base");
+    await mkdir(base, { recursive: true });
+    const name = "Acme PETG @Bambu Lab A1 0.4 nozzle";
+    const {
+      type: _,
+      setting_id: _id,
+      instantiation: _i,
+      ...own
+    } = new PresetLibrary(real!.systemPresets, userPresets).flatten("Bambu PETG HF @BBL A1");
+    Object.assign(own, { name, inherits: "", from: "User", filament_id: "P1234567" });
+    await writeFile(path.join(base, "acme.json"), JSON.stringify(own));
+    await c.close();
+    c = await connect(t, {
+      studio: { ...real!, userPresets },
+      realRunner: true,
+      reports: { a1: report("0.4") },
+    });
+    const info = await inspect3mf(await sliced({ file: cube, filament: "Acme PETG" }));
+    expect(info.filaments).toEqual([name]);
+    expect(info.plates[0]!.filaments[0]!.tray_info_idx).toBe("P1234567");
   });
 
   it("refuses unknown settings and models that do not fit", async () => {

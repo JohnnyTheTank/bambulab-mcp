@@ -18,8 +18,14 @@ import {
 } from "../../src/studio/locate.js";
 import { decodeXml, exitReason, sliceWarnings } from "../../src/studio/messages.js";
 import { listPresets, PresetLibrary } from "../../src/studio/presets.js";
-import { printDuration, sameSetting, withPlateType } from "../../src/studio/slicer.js";
-import { PNG, writePresets } from "../fakes.js";
+import {
+  plateObjects,
+  printDuration,
+  replacePlateType,
+  sameSetting,
+  withPlateType,
+} from "../../src/studio/slicer.js";
+import { PNG, projectFile, writePresets } from "../fakes.js";
 
 let dir: string;
 let lib: PresetLibrary;
@@ -132,6 +138,9 @@ describe("presets", () => {
     await writeFile(path.join(base, `${own.name}.json`), JSON.stringify(own));
     const listing = listPresets(new PresetLibrary(p.systemPresets, p.userPresets), "A1", 0.4, "acme");
     expect(listing.filaments).toEqual([{ family: "Acme PLA Silk", type: "PLA", user: true }]);
+    // The command line refuses a settings file that does not say what it is.
+    const library = new PresetLibrary(p.systemPresets, p.userPresets);
+    expect(library.forCommandLine(library.flatten(own.name), own.name).type).toBe("filament");
   });
 
   it("explains a missing preset folder", () => {
@@ -178,6 +187,20 @@ describe("slicer helpers", () => {
     expect(out).toContain('<metadata key="bed_type" value="High Temp Plate"/>');
     expect(withPlateType(out, "Cool Plate")).toBe(out);
     expect(() => withPlateType("<config/>", "Cool Plate")).toThrow(/no plate/);
+  });
+  it("counts what a project prints per plate and replaces its plate types", async () => {
+    const file = path.join(dir, "project.3mf");
+    await writeFile(
+      file,
+      projectFile([{ objects: 2, bed: "Cool Plate" }, { objects: 1, hidden: 1 }, { objects: 0 }]),
+    );
+    const xml = await readEntryText(file, "Metadata/model_settings.config");
+    expect(plateObjects(xml, await readEntryText(file, "3D/3dmodel.model"))).toEqual([2, 1, 0]);
+    const out = replacePlateType(xml, "High Temp Plate");
+    expect(out.match(/key="bed_type" value="[^"]*"/g)).toEqual(
+      Array(3).fill('key="bed_type" value="High Temp Plate"'),
+    );
+    expect(out.match(/<model_instance>/g)).toHaveLength(4);
   });
 });
 

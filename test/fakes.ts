@@ -298,6 +298,31 @@ export function slicedFile(
   });
 }
 
+/** A project as Bambu Studio saves it, reduced to what the server reads: plates with so many objects each. */
+export function projectFile(
+  plates: { objects: number; bed?: string; hidden?: number }[],
+  settings: Record<string, unknown> = {},
+): Uint8Array {
+  let id = 0;
+  const items: string[] = [];
+  const blocks = plates.map(({ objects, bed, hidden = 0 }, i) => {
+    const instances = Array.from({ length: objects + hidden }, (_, n) => {
+      id += 1;
+      items.push(
+        `<item objectid="${id}" transform="1 0 0 0 1 0 0 0 1 50 50 0" printable="${n < objects ? 1 : 0}"/>`,
+      );
+      return `    <model_instance>\n      <metadata key="object_id" value="${id}"/>\n      <metadata key="instance_id" value="0"/>\n    </model_instance>\n`;
+    });
+    const type = bed ? `    <metadata key="bed_type" value="${bed}"/>\n` : "";
+    return `  <plate>\n    <metadata key="plater_id" value="${i + 1}"/>\n    <metadata key="plater_name" value=""/>\n${type}${instances.join("")}  </plate>\n`;
+  });
+  return makeArchive({
+    "3D/3dmodel.model": `<model><metadata name="Application">BambuStudio-02.09.02.65</metadata><build>${items.join("")}</build></model>`,
+    "Metadata/model_settings.config": `<?xml version="1.0"?>\n<config>\n${blocks.join("")}</config>\n`,
+    "Metadata/project_settings.config": JSON.stringify({ filament_colour: ["#112233"], ...settings }),
+  });
+}
+
 /** The printer list used by most tests. Access codes and serials are fake. */
 export const PRINTERS = {
   a1: {
@@ -360,6 +385,7 @@ export async function writePresets(root: string): Promise<{ systemPresets: strin
         instantiation: "true",
         printer_model: `Bambu Lab ${model}`,
         nozzle_diameter: [nozzle],
+        printable_area: model === "A1" ? ["0x0", "256x0", "256x256", "0x256"] : ["0x0", "180x0", "180x180"],
         default_print_profile: `0.20mm Standard @BBL ${code}${nozzle === "0.4" ? "" : ` ${nozzle} nozzle`}`,
         default_filament_profile: [`Bambu PLA Basic @BBL ${code}`],
       });

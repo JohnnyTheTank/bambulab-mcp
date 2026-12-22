@@ -1,8 +1,8 @@
 import { readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { readEntryText } from "../../src/studio/archive.js";
-import { fakeStudioRunner, IDLE_REPORT, PRINTING_REPORT } from "../fakes.js";
+import { makeArchive, readEntryText } from "../../src/studio/archive.js";
+import { CALIBRATION_REPORT, fakeStudioRunner, IDLE_REPORT, PRINTING_REPORT, projectFile } from "../fakes.js";
 import { type Connected, connect, fakeGui, type TestEnv, testEnv } from "../helpers.js";
 
 let t: TestEnv;
@@ -170,6 +170,102 @@ describe("slice_model", () => {
     expect((await c.call("slice_model", { ...args, assemble: true })).text).toMatch(/more_files/);
   });
 
+  it("copies, resizes and turns a model, in the order the command line works", async () => {
+    c = await connect(t);
+    const lid = path.join(t.dir, "lid.stl");
+    await writeFile(lid, "solid lid\nendsolid\n");
+    const args = { printer: "a1", file: model };
+    await c.call("slice_model", {
+      ...args,
+      more_files: [{ file: lid }],
+      copies: 3,
+      scale: 1.5,
+      rotate: { x: 90, z: -45 },
+    });
+    const run = c.runner.runs[0]!;
+    expect(run.slice(run.indexOf("--arrange"), run.indexOf("--outputdir"))).toEqual(
+      "--arrange 2 --orient 0 --ensure-on-bed --rotate-x 90 --rotate -45 --scale 1.5 --clone-objects 3,3 --slice 0".split(
+        " ",
+      ),
+    );
+    await c.call("slice_model", { ...args, arrange: true, copies: 1, scale: 1 });
+    const plain = c.runner.runs[1]!;
+    expect(plain[plain.indexOf("--arrange") + 1]).toBe("1");
+    for (const flag of ["--scale", "--clone-objects", "--rotate"]) expect(plain).not.toContain(flag);
+    const joined = await c.call("slice_model", {
+      ...args,
+      more_files: [{ file: lid }],
+      assemble: true,
+      copies: 2,
+    });
+    expect(joined.text).toMatch(/does not copy it/);
+    expect((await c.call("slice_model", { ...args, plate_number: 1 })).text).toMatch(/cube\.stl is none/);
+    // Any other 3MF is loaded as often as it is wanted.
+    const hook = path.join(t.dir, "hook.3mf");
+    await writeFile(hook, makeArchive({ "3D/3dmodel.model": "<model/>" }));
+    await c.call("slice_model", { printer: "a1", file: hook, copies: 3 });
+    expect(c.runner.runs.at(-1)!.slice(-4)).toEqual(["sliced.gcode.3mf", hook, hook, hook]);
+  });
+
+  it("keeps the plates and the layout of a project", async () => {
+    c = await connect(t);
+    const file = path.join(t.dir, "box.3mf");
+    const a1 = { printer_model: "Bambu Lab A1", printable_area: ["0x0", "256x0", "256x256", "0x256"] };
+    await writeFile(file, projectFile([{ objects: 1 }, { objects: 1, bed: "Cool Plate" }], a1));
+    const args = { printer: "a1", file };
+    const r = await c.call("slice_model", { ...args, plate_number: 2 });
+    expect(r.isError, r.text).toBe(false);
+    // Its own plate type counts when neither the call nor the printer list names one.
+    expect(r.data).toMatchObject({
+      output: path.join(t.dir, "box-plate2-a1.gcode.3mf"),
+      plate: "Cool Plate",
+    });
+    const run = c.runner.runs[0]!;
+    expect([run[run.indexOf("--arrange") + 1], run[run.indexOf("--slice") + 1]]).toEqual(["2", "2"]);
+    expect(run.at(-1)).toBe(file);
+
+    expect((await c.call("slice_model", { ...args, plate_number: 3 })).text).toMatch(/2 plates, no plate 3/);
+    expect((await c.call("slice_model", { ...args, copies: 2 })).text).toMatch(/Name the one to copy/);
+    expect(c.runner.runs).toHaveLength(1);
+    // The fake makes one object, whatever is asked for: like Bambu Studio when the copies do not fit.
+    const crowded = await c.call("slice_model", { ...args, copies: 4, plate_number: 1 });
+    expect(crowded.text).toMatch(/Only 1 of 4 copies fit/);
+    expect(c.runner.runs[1]).toEqual(expect.arrayContaining(["--repetitions", "4"]));
+
+    // a1mini: another bed, and the printer list names the plate that is on it.
+    const mini = await c.call("slice_model", { printer: "a1mini", file });
+    expect(mini.text).toMatch(/made for a Bambu Lab A1 with another bed, so its objects were arranged anew/);
+    expect(mini.data!.plate).toBe("High Temp Plate");
+    const other = c.runner.runs[2]!;
+    expect(other[other.indexOf("--arrange") + 1]).toBe("1");
+    expect(path.basename(other.at(-1)!)).toBe("project.3mf");
+  });
+
+  it("tells when the loaded spool may not last", async () => {
+    const ams = structuredClone(CALIBRATION_REPORT.ams!);
+    ams.tray_now = "0";
+    ams.ams![0]!.tray![0]!.remain = 2;
+    c = await connect(t, { reports: { a1: { ...IDLE_REPORT, nozzle_diameter: "0.4", ams } } });
+    const r = await c.call("slice_model", { printer: "a1", file: model });
+    expect(r.text).toMatch(/AMS 1 slot 1 \(PLA #000000\) holds about 20 g and the print needs 22\.2 g/);
+  });
+
+  it("shows signs of life to clients that ask for progress", async () => {
+    const slow = fakeStudioRunner();
+    const { runner } = slow;
+    slow.runner = async (...args) => {
+      await new Promise((done) => setTimeout(done, 5200));
+      return runner(...args);
+    };
+    c = await connect(t, { runner: slow });
+    const seen: string[] = [];
+    await c.client.callTool(
+      { name: "slice_model", arguments: { printer: "a1", file: model } },
+      { onprogress: (p) => seen.push(p.message ?? "") },
+    );
+    expect(seen).toEqual(["Slicing cube.stl: 5 s"]);
+  }, 15_000);
+
   it("explains bad input and failed slices", async () => {
     c = await connect(t, { runner: fakeStudioRunner({ fail: -50 }) });
     expect((await c.call("slice_model", { printer: "a1", file: "cube.stl" })).text).toMatch(/absolute path/);
@@ -232,6 +328,9 @@ describe("list_presets, inspect_3mf, open_in_bambu_studio", () => {
     const withPreview = await c.call("inspect_3mf", { file, include_preview: true });
     expect(withPreview.images).toHaveLength(1);
     expect(withPreview.data).toBeUndefined();
+    const second = await c.call("inspect_3mf", { file, include_preview: true, plate_number: 2 });
+    expect(second.images).toHaveLength(0);
+    expect(second.text).toMatch(/holds no thumbnail of plate 2/);
   });
 
   it("opens a file in Bambu Studio", async () => {

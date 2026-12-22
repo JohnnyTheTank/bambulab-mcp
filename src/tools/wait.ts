@@ -6,7 +6,7 @@ import { isActive, isRunning, type PrintEvent, printEvent } from "../printer/eve
 import { isCalibration, type RawReport } from "../printer/status.js";
 import { getPrinter } from "../printers.js";
 import { describeState, statusText } from "./printers.js";
-import { onPrinter, printerArg, READ, result, safe, type ToolEnv } from "./util.js";
+import { onPrinter, printerArg, progressReporter, READ, result, safe, type ToolEnv } from "./util.js";
 
 const DEFAULT_MINUTES = 3;
 const MAX_MINUTES = 60;
@@ -40,26 +40,14 @@ function headline(name: string, job: string, outcome: Outcome, report: RawReport
   }
 }
 
-/** Tells the client how far the print is; clients that show progress ask for it with a token. */
-function progressReporter(ctx: ServerContext, name: string) {
-  const token = (ctx.mcpReq._meta as { progressToken?: string | number } | undefined)?.progressToken;
-  let last = -1;
-  return (report: RawReport) => {
-    const percent = Number(report.mc_percent);
-    if (token === undefined || !(percent > last) || percent > 100) return;
-    last = percent;
-    const layer = report.total_layer_num ? `, layer ${report.layer_num ?? 0}/${report.total_layer_num}` : "";
-    void ctx.mcpReq
-      .notify({
-        method: "notifications/progress",
-        params: {
-          progressToken: token,
-          progress: percent,
-          total: 100,
-          message: `${name}: ${percent} %${layer}`,
-        },
-      })
-      .catch(() => undefined);
+/** How far the print is, for clients that show progress. */
+function printProgress(ctx: ServerContext, name: string) {
+  const report = progressReporter(ctx);
+  return (r: RawReport) => {
+    const percent = Number(r.mc_percent);
+    if (!(percent >= 0 && percent <= 100)) return;
+    const layer = r.total_layer_num ? `, layer ${r.layer_num ?? 0}/${r.total_layer_num}` : "";
+    report(percent, 100, `${name}: ${percent} %${layer}`);
   };
 }
 
@@ -114,7 +102,7 @@ export function registerWaitTool(env: ToolEnv, known: string[]) {
       let outcome: Outcome;
       if (!isRunning(start)) outcome = isActive(start) ? "paused" : "not_printing";
       else {
-        const progress = progressReporter(ctx, name);
+        const progress = printProgress(ctx, name);
         let event = printEvent(start, start, until);
         outcome = event ?? "still_printing";
         if (!event) {
