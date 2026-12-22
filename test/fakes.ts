@@ -9,6 +9,7 @@ import type { CallOptions, PrinterClient } from "../src/printer/client.js";
 import type { Announcement } from "../src/printer/discover.js";
 import type { Listing } from "../src/printer/ftps.js";
 import type { Fan, PrintAction, StartPrintOptions } from "../src/printer/mqtt.js";
+import { abortError } from "../src/printer/mqtt.js";
 import type { RawReport } from "../src/printer/status.js";
 import type { PrinterEntry } from "../src/printers.js";
 import { makeArchive } from "../src/studio/archive.js";
@@ -153,6 +154,8 @@ export const CALIBRATION_REPORT: RawReport = {
   vt_tray: { id: "254", tray_type: "" },
 };
 
+export type WatchStep = RawReport | Error | "time is up" | "silence" | (() => Promise<unknown>);
+
 export interface FakeCall {
   method: string;
   printer: string;
@@ -165,8 +168,11 @@ export function fakePrinters(reports: Record<string, RawReport | Error> = {}) {
   const files: Record<string, Listing> = {};
   /** Printers that send only part of their report. */
   const partial = new Set<string>();
-  /** What the printer reports next while somebody watches it; when it runs out, the time is up. */
-  const watched = new Map<string, (RawReport | Error | "time is up")[]>();
+  /**
+   * What the printer reports next while somebody watches it; when it runs out, the time is up.
+   * "silence" lasts until the watcher gives up, a function until its promise resolves.
+   */
+  const watched = new Map<string, WatchStep[]>();
   /** Printers that announce themselves on the network. */
   const announced: Announcement[] = [];
   /** Printers found at another address than the list says. */
@@ -187,13 +193,28 @@ export function fakePrinters(reports: Record<string, RawReport | Error> = {}) {
       record("report", p);
       return { report: structuredClone(reportOf(p)), partial: partial.has(p.name) };
     },
-    watch: async (p, onReport) => {
-      record("watch", p);
+    watch: async (p, onReport, o) => {
+      record("watch", p, { timeoutMs: o.timeoutMs, goneAfterMs: o.goneAfterMs });
       const steps = watched.get(p.name) ?? [];
       while (steps.length) {
         const step = steps.shift()!;
         if (step === "time is up") return;
         if (step instanceof Error) throw step;
+        if (step === "silence") {
+          await new Promise<never>((_, reject) => {
+            const abort = () => {
+              record("watch ended", p);
+              reject(abortError());
+            };
+            if (o.signal?.aborted) abort();
+            o.signal?.addEventListener("abort", abort, { once: true });
+          });
+          return;
+        }
+        if (typeof step === "function") {
+          await step();
+          continue;
+        }
         const next = { ...reportOf(p), ...step };
         reports[p.name] = next;
         if (onReport(structuredClone(next))) return;

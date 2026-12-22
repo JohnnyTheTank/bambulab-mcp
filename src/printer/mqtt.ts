@@ -135,6 +135,12 @@ export function fetchReport(
 const FULL_REPORT_EVERY_MS = 5 * 60_000;
 /** Without a connection for this long, the printer counts as gone. */
 const GONE_AFTER_MS = 60_000;
+const CHECK_EVERY_MS = 5000;
+
+export interface WatchOptions extends ExchangeOptions {
+  /** How long the printer may stay away before the wait ends. Default: a minute. */
+  goneAfterMs?: number;
+}
 
 /**
  * Stays connected and hands the merged report to `onReport` after every message, until it returns
@@ -144,13 +150,14 @@ const GONE_AFTER_MS = 60_000;
 export function watchReports(
   printer: PrinterConfig,
   onReport: (report: RawReport) => boolean,
-  { timeoutMs, signal }: ExchangeOptions,
+  { timeoutMs, signal, goneAfterMs = GONE_AFTER_MS }: WatchOptions,
 ): Promise<void> {
   return new Promise((resolve, reject) => {
     if (signal?.aborted) return reject(abortError());
     const report: RawReport = {};
     let everConnected = false;
-    let lostAt: number | undefined;
+    // Counted in checks instead of clock time: while the computer sleeps nobody can answer.
+    let checksWithout = 0;
     let done = false;
     const client = mqtt.connect({
       ...connection(printer),
@@ -177,20 +184,17 @@ export function watchReports(
     const timer = setTimeout(() => finish(everConnected ? undefined : new Error("not reachable")), timeoutMs);
     const refresh = setInterval(askForAll, FULL_REPORT_EVERY_MS);
     const gone = setInterval(() => {
-      if (lostAt !== undefined && Date.now() - lostAt > GONE_AFTER_MS)
-        finish(new ConnectionLostError("the connection broke and the printer has not answered for a minute"));
-    }, 5000);
+      checksWithout = client.connected || !everConnected ? 0 : checksWithout + 1;
+      if (checksWithout * CHECK_EVERY_MS >= goneAfterMs)
+        finish(new ConnectionLostError("the connection broke and the printer has not answered since"));
+    }, CHECK_EVERY_MS);
     signal?.addEventListener("abort", onAbort, { once: true });
 
     client.on("connect", () => {
       everConnected = true;
-      lostAt = undefined;
       client.subscribe(`device/${printer.serial}/report`, (error) => {
         if (!error) askForAll();
       });
-    });
-    client.on("close", () => {
-      if (everConnected) lostAt ??= Date.now();
     });
     client.on("error", (error) => {
       // Later errors are followed by a new attempt.

@@ -26,6 +26,7 @@ import {
   setLight,
   setSpeedLevel,
   startPrint,
+  type WatchOptions,
   watchReports,
 } from "./mqtt.js";
 import { Relocator } from "./relocate.js";
@@ -48,11 +49,7 @@ export interface PrinterClient {
    * Keeps a connection open and hands the merged report to `onReport` after every change, until it
    * returns true or the time is up. Throws when the printer is gone for a while.
    */
-  watch(
-    p: PrinterEntry,
-    onReport: (report: RawReport) => boolean,
-    o: { timeoutMs: number; signal?: AbortSignal },
-  ): Promise<void>;
+  watch(p: PrinterEntry, onReport: (report: RawReport) => boolean, o: WatchOptions): Promise<void>;
   setLight(p: PrinterEntry, on: boolean, o?: CallOptions): Promise<{ confirmed: boolean }>;
   control(p: PrinterEntry, action: PrintAction, o?: CallOptions): Promise<{ confirmed: boolean }>;
   speed(p: PrinterEntry, level: 1 | 2 | 3 | 4, o?: CallOptions): Promise<{ confirmed: boolean }>;

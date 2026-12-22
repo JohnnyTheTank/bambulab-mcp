@@ -18,6 +18,7 @@ import type { GuiSystem } from "../studio/gui.js";
 import type { StudioLocation } from "../studio/locate.js";
 import type { PresetLibrary } from "../studio/presets.js";
 import type { StudioRunner } from "../studio/slicer.js";
+import type { Background } from "./background.js";
 
 export interface ToolEnv {
   server: McpServer;
@@ -30,6 +31,8 @@ export interface ToolEnv {
   presets: () => Promise<PresetLibrary>;
   /** The lookup for a printer's error codes; knows nothing when the report holds no errors or Bambu Studio is missing. */
   errorText: (printer: PrinterEntry, report: RawReport) => Promise<ErrorText>;
+  /** Runs long waits as tasks for clients that can follow them. */
+  background: Background;
   /** What the user was last asked to approve, by action; an approval holds only for that (`approval`). */
   asked: Map<string, string>;
   /** Starts Bambu Studio's command line; a fake in tests. */
