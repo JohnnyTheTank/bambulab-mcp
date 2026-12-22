@@ -47,8 +47,9 @@ export function fetchFramePort6000(
     if (signal?.aborted) return reject(abortError());
     let buffered = Buffer.alloc(0);
     let done = false;
-    const socket = tls.connect({ host: printer.host, port: 6000, ...printerTls(printer) }, () =>
-      socket.write(cameraAuth(printer.access_code)),
+    const socket = tls.connect(
+      { host: printer.host, port: printer.ports?.camera ?? 6000, ...printerTls(printer) },
+      () => socket.write(cameraAuth(printer.access_code)),
     );
     const onAbort = () => finish(abortError());
     const finish = (error: Error | null, jpeg?: Buffer) => {

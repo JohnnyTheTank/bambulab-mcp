@@ -177,6 +177,8 @@ export function fakePrinters(reports: Record<string, RawReport | Error> = {}) {
   const announced: Announcement[] = [];
   /** Printers found at another address than the list says. */
   const moved = new Map<string, string>();
+  /** What goes wrong: "light on", "light off", "snapshot", "download" (which then writes only a part). */
+  const broken = new Map<string, Error>();
   /** Files on the SD card with content, by "<printer>:<path>"; upload adds to it. */
   const card = new Map<string, Uint8Array>();
   const record = (method: string, p: PrinterEntry, ...args: unknown[]) =>
@@ -223,8 +225,11 @@ export function fakePrinters(reports: Record<string, RawReport | Error> = {}) {
     discover: async () => announced,
     movedTo: (p) => moved.get(p.name),
     setLight: async (p, on) => {
-      reportOf(p);
+      const report = reportOf(p);
       record("setLight", p, on);
+      const failure = broken.get(on ? "light on" : "light off");
+      if (failure) throw failure;
+      reports[p.name] = { ...report, lights_report: [{ node: "chamber_light", mode: on ? "on" : "off" }] };
       return ok();
     },
     control: async (p, action: PrintAction) => {
@@ -247,6 +252,8 @@ export function fakePrinters(reports: Record<string, RawReport | Error> = {}) {
     snapshot: async (p) => {
       reportOf(p);
       record("snapshot", p);
+      const failure = broken.get("snapshot");
+      if (failure) throw failure;
       return JPEG;
     },
     listFiles: async (p, folder) => {
@@ -267,12 +274,15 @@ export function fakePrinters(reports: Record<string, RawReport | Error> = {}) {
       const data = card.get(`${p.name}:${remote}`);
       return data && { size: data.length, modified: "Dec 20 18:02" };
     },
-    download: async (p, remote, local) => {
+    download: async (p, remote, local, o) => {
       reportOf(p);
       record("download", p, remote);
       const data = card.get(`${p.name}:${remote}`);
       if (!data) throw new Error("550 No such file");
-      await writeFile(local, data);
+      const failure = broken.get("download");
+      await writeFile(local, failure ? data.subarray(0, 3) : data);
+      if (failure) throw failure;
+      o?.onBytes?.(data.length);
     },
     upload: async (p, local, remote) => {
       record("upload", p, local, remote);
@@ -282,7 +292,7 @@ export function fakePrinters(reports: Record<string, RawReport | Error> = {}) {
       record("deleteFile", p, remote);
     },
   };
-  return { client, calls, files, card, partial, reports, watched, announced, moved };
+  return { client, calls, files, card, partial, broken, reports, watched, announced, moved };
 }
 
 /** A sliced .gcode.3mf as Bambu Studio writes it, reduced to what the server reads. */

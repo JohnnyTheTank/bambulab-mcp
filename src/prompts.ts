@@ -24,7 +24,7 @@ export function registerPrompts({ server, config }: ToolEnv) {
           "",
           "1. printer_status for all printers.",
           "2. Per printer one line: state, job, progress, finish time. Then anything that needs me: errors (explain HMS codes you know), a filament that runs low, a paused print.",
-          "3. If a print looks wrong or an error is unclear, take a camera_snapshot (switch the light on first if it is dark) and say what you see.",
+          "3. If a print looks wrong or an error is unclear, take a camera_snapshot (if it is dark, set_light with picture: true) and say what you see.",
         ]),
       ),
   );
@@ -72,7 +72,7 @@ export function registerPrompts({ server, config }: ToolEnv) {
           `Look at the print on ${printer}.`,
           "",
           "1. printer_status for it.",
-          "2. If the chamber light is off, set_light on. Then camera_snapshot.",
+          "2. Take a camera_snapshot; if the chamber light is off, set_light with on: true and picture: true instead.",
           "3. Judge the picture: spaghetti, detached part, layer shift, stringing, nothing on the plate. Say what you see and how sure you are.",
           config.allowControl
             ? "4. If something is wrong, suggest pausing or stopping; do it only after I agree."

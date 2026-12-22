@@ -46,6 +46,8 @@ export const PrinterListSchema = z.record(
 export type PrinterConfig = z.infer<typeof PrinterSchema> & {
   /** Set by the server for an address it found itself: the printer must prove who it is (identity.ts). */
   strictTls?: boolean;
+  /** Other ports than the printers use, for a fake one in tests. Never read from the printer list. */
+  ports?: { mqtt?: number; camera?: number; ftps?: number };
 };
 export type PrinterEntry = PrinterConfig & { name: string };
 export type PrinterList = Record<string, PrinterEntry>;

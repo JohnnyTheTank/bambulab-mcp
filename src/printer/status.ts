@@ -379,6 +379,10 @@ export interface StatusSummary {
 /** Local time as "2026-12-21 20:15". */
 const localMinute = (d: Date) => d.toLocaleString("sv-SE").slice(0, 16);
 
+/** "on", "off" or "flashing"; undefined when the report does not say. */
+export const chamberLight = (r: RawReport): string | undefined =>
+  (r.lights_report ?? []).find((l) => l.node === "chamber_light")?.mode;
+
 export function summarizeReport(
   r: RawReport,
   partial: boolean,
@@ -455,8 +459,8 @@ export function summarizeReport(
   if (errors.length > 0) out.errors = errors;
   if (notices.length > 0) out.notices = notices;
 
-  const lamp = (r.lights_report ?? []).find((l) => l.node === "chamber_light");
-  if (lamp) out.light = lamp.mode;
+  const lamp = chamberLight(r);
+  if (lamp) out.light = lamp;
   if (r.wifi_signal) out.wifi = r.wifi_signal;
   return out;
 }

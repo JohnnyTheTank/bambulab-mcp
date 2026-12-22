@@ -1,6 +1,6 @@
 /**
- * The printer's SD card over implicit FTPS on port 990 (user "bblp", the access code). Listing is
- * always allowed; uploading and deleting are registered only with BAMBU_ALLOW_PRINT and
+ * The printer's SD card over implicit FTPS on port 990 (user "bblp", the access code). Listing and
+ * downloading are always allowed; uploading and deleting are registered only with BAMBU_ALLOW_PRINT and
  * BAMBU_ALLOW_CONTROL.
  */
 import { type FileInfo, Client as FtpClient } from "basic-ftp";
@@ -102,7 +102,7 @@ async function withCard<T>(
   try {
     await client.access({
       host: printer.host,
-      port: 990,
+      port: printer.ports?.ftps ?? 990,
       user: "bblp",
       password: printer.access_code,
       secure: "implicit",

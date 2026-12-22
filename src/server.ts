@@ -14,6 +14,7 @@ import type { StudioRunner } from "./studio/slicer.js";
 import { Background } from "./tools/background.js";
 import { registerControlTools, registerPrintTools } from "./tools/control.js";
 import { registerDashboardTools } from "./tools/dashboard.js";
+import { registerDownloadTool } from "./tools/download.js";
 import { registerLearningTools } from "./tools/learnings.js";
 import { registerPrinterTools } from "./tools/printers.js";
 import { registerSetupTools } from "./tools/setup.js";
@@ -36,7 +37,7 @@ export function instructions(config: Pick<Config, "allowControl" | "allowPrint" 
   return `Bambu Lab MCP: the user's Bambu Lab 3D printers on the local network and Bambu Studio on this computer. It reads live status, camera pictures and SD card files, switches the chamber light, slices models with Bambu Studio's own presets and reads .3mf files. It calls no language model and no cloud service.
 
 Workflow
-1. printer_status (all printers without \`printer\`) answers "what is printing, when is it done, which filament is loaded". camera_snapshot shows the print; switch the light on first in a dark room (set_light). In clients with MCP Apps printer_status and show_dashboard open a live dashboard. wait_for_print waits until a print is done, pauses or reports an error: use it when the user wants to be told or a next step depends on it. In clients that support tasks it runs in the background: call it once, without max_minutes, and it covers the whole print. Elsewhere, when hours are left, say when the print is done instead of waiting call after call.
+1. printer_status (all printers without \`printer\`) answers "what is printing, when is it done, which filament is loaded". camera_snapshot shows the print; when it is dark there, set_light with on: true and picture: true takes the picture with the light on. list_files shows the SD card, download_file copies a file from it to this computer, e.g. a timelapse. In clients with MCP Apps printer_status and show_dashboard open a live dashboard. wait_for_print waits until a print is done, pauses or reports an error: use it when the user wants to be told or a next step depends on it. In clients that support tasks it runs in the background: call it once, without max_minutes, and it covers the whole print. Elsewhere, when hours are left, say when the print is done instead of waiting call after call.
 2. To print a model (e.g. an STL or 3MF exported by a CAD tool): slice_model for a printer. It uses the nozzle the printer reports and, unless told otherwise, its loaded filament and the standard process. list_presets shows the process and filament presets that fit; \`settings\` changes single values (infill, walls, supports, brim, temperatures). Several colours or materials: \`filaments\`. Fix what an error says and slice again.
 3. inspect_3mf (include_preview for the plate image) checks a sliced file: time, filament, warnings, changed settings.
 4. open_in_bambu_studio shows the result in the user's Bambu Studio window.
@@ -135,6 +136,7 @@ export function createServer({
   // Registration order is the tools/list order.
   registerSetupTools(env);
   registerPrinterTools(env, known);
+  registerDownloadTool(env, known);
   registerWaitTool(env, known);
   registerDashboardTools(env, known);
   registerStudioTools(env, known);

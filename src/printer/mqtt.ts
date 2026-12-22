@@ -35,7 +35,7 @@ function connection(printer: PrinterConfig): IClientOptions {
   const options = {
     protocol: "mqtts" as const,
     host: printer.host,
-    port: 8883,
+    port: printer.ports?.mqtt ?? 8883,
     username: "bblp",
     password: printer.access_code,
     // mqtt.js hands all options to tls.connect; its types do not know checkServerIdentity.

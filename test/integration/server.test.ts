@@ -1,4 +1,7 @@
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { mkdir, readdir, readFile, writeFile } from "node:fs/promises";
+import path from "node:path";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { localName } from "../../src/tools/download.js";
 import { IDLE_REPORT, PRINTERS, PRINTING_REPORT } from "../fakes.js";
 import { type Connected, connect, type TestEnv, testEnv } from "../helpers.js";
 
@@ -15,6 +18,7 @@ const DEFAULT_TOOLS = [
   "camera_snapshot",
   "list_files",
   "set_light",
+  "download_file",
   "wait_for_print",
   "show_dashboard",
   "slice_model",
@@ -115,6 +119,120 @@ describe("printer tools", () => {
     expect(r.data).toBeUndefined();
     const off = await c.call("camera_snapshot", { printer: "x1c" });
     expect(off.isError).toBe(true);
+  });
+
+  it("camera_snapshot says when the light is off", async () => {
+    const lamp = (mode: string) => [{ node: "chamber_light", mode }];
+    c.printers.reports.a1 = { ...PRINTING_REPORT, lights_report: lamp("on") };
+    expect((await c.call("camera_snapshot", { printer: "a1" })).text).not.toMatch(/light/);
+    c.printers.reports.a1 = { ...PRINTING_REPORT, lights_report: lamp("off") };
+    const dark = await c.call("camera_snapshot", { printer: "a1" });
+    expect(dark.images).toHaveLength(1);
+    expect(dark.text).toMatch(/chamber light is off; set_light with picture: true/);
+    // It only looks.
+    expect(c.printers.calls.some((x) => x.method === "setLight")).toBe(false);
+  });
+
+  it("set_light takes a picture with the light on and puts the light back", async () => {
+    const lamp = (mode: string) => [{ node: "chamber_light", mode }];
+    const steps = () => c.printers.calls.map((x) => [x.method, ...x.args].join(" "));
+    const picture = { printer: "a1", on: true, picture: true };
+    c.printers.reports.a1 = { ...PRINTING_REPORT, lights_report: lamp("off") };
+    const r = await c.call("set_light", picture);
+    expect(r.images).toHaveLength(1);
+    expect(r.text).toMatch(/The light is off again\.$/);
+    expect(steps()).toEqual(["report", "setLight true", "snapshot", "setLight false"]);
+
+    c.printers.reports.a1 = { ...PRINTING_REPORT, lights_report: lamp("on") };
+    c.printers.calls.length = 0;
+    expect((await c.call("set_light", picture)).text).toMatch(/was on already/);
+    expect(steps()).toEqual(["report", "snapshot"]);
+    expect((await c.call("set_light", { ...picture, on: false })).isError).toBe(true);
+  });
+
+  it("set_light puts the light back when the picture fails, and says when that fails too", async () => {
+    const picture = { printer: "a1", on: true, picture: true };
+    const dark = { ...PRINTING_REPORT, lights_report: [{ node: "chamber_light", mode: "off" }] };
+    c.printers.reports.a1 = dark;
+    c.printers.broken.set("snapshot", new Error("timed out waiting for a camera frame"));
+    const failed = await c.call("set_light", picture);
+    expect(failed).toMatchObject({ isError: true });
+    expect(failed.text).toMatch(/timed out .* The light is off again\.$/);
+    expect(c.printers.calls.at(-1)).toMatchObject({ method: "setLight", args: [false] });
+
+    c.printers.broken.clear();
+    c.printers.broken.set("light off", new Error("not reachable"));
+    const lit = await c.call("set_light", picture);
+    expect(lit.images).toHaveLength(1);
+    expect(lit.text).toMatch(/may still be on/);
+
+    // Also when the call is cancelled while the light is on.
+    c.printers.broken.clear();
+    c.printers.reports.a1 = dark;
+    c.printers.calls.length = 0;
+    const stop = new AbortController();
+    setTimeout(() => stop.abort(), 200);
+    const call = c.client.callTool({ name: "set_light", arguments: picture }, { signal: stop.signal });
+    await expect(call).rejects.toThrow();
+    await vi.waitFor(() =>
+      expect(c.printers.calls.at(-1)).toMatchObject({ method: "setLight", args: [false] }),
+    );
+  });
+
+  it("download_file copies a file to this computer and replaces nothing unasked", async () => {
+    const video = "/timelapse/video:1.mp4";
+    const data = new Uint8Array(5000).fill(7);
+    c.printers.card.set(`a1:${video}`, data);
+    const args = { printer: "a1", file: video };
+    const seen: string[] = [];
+    const first = await c.client.callTool(
+      { name: "download_file", arguments: args },
+      { onprogress: (p) => seen.push(p.message ?? "") },
+    );
+    const local = path.join(t.dir, "Downloads", "video_1.mp4");
+    expect(first.structuredContent).toMatchObject({ output: local, size_kb: 5 });
+    expect(seen).toEqual(["Copying video:1.mp4 from a1: 100 % of 5 KB"]);
+    expect(new Uint8Array(await readFile(local))).toEqual(data);
+    expect((await c.call("download_file", args)).text).toMatch(/exists already/);
+    expect((await c.call("download_file", { ...args, overwrite: true })).isError).toBe(false);
+
+    const folder = path.join(t.dir, "videos");
+    await mkdir(folder);
+    const inFolder = await c.call("download_file", { ...args, output: folder });
+    expect(inFolder.data!.output).toBe(path.join(folder, "video_1.mp4"));
+    // The bytes come from the printer, so they cannot become a script or a settings file.
+    const script = await c.call("download_file", { ...args, output: path.join(folder, "run.sh") });
+    expect(script.text).toMatch(/has to end like the file on the SD card \("\.mp4"\)/);
+    expect((await c.call("download_file", { ...args, output: "video.mp4" })).text).toMatch(/absolute path/);
+    expect((await c.call("download_file", { ...args, file: "/none.mp4" })).text).toMatch(
+      /no file \/none\.mp4/,
+    );
+    expect((await c.call("download_file", { ...args, file: "/../etc/x" })).isError).toBe(true);
+  });
+
+  it("download_file leaves nothing behind when the transfer breaks off", async () => {
+    c.printers.card.set("a1:/part.3mf", new Uint8Array(100));
+    c.printers.broken.set("download", new Error("Timeout (control socket)"));
+    const folder = path.join(t.dir, "Downloads");
+    const old = path.join(folder, "part.3mf");
+    await mkdir(folder);
+    await writeFile(old, "old");
+    const r = await c.call("download_file", { printer: "a1", file: "/part.3mf", overwrite: true });
+    expect(r.isError).toBe(true);
+    expect(await readdir(folder)).toEqual(["part.3mf"]);
+    expect(await readFile(old, "utf8")).toBe("old");
+  });
+
+  it("makes safe local names out of names on the SD card", () => {
+    const names = {
+      "/a/part.gcode.3mf": "part.gcode.3mf",
+      "/.zshrc": "zshrc",
+      "/..": "file",
+      "/con.txt": "_con.txt",
+      '/a"b\\c\n.mp4': "a_b_c_.mp4",
+      "/name. . ": "name",
+    };
+    for (const [remote, local] of Object.entries(names)) expect(localName(remote), remote).toBe(local);
   });
 
   it("list_files lists the card and checks the folder", async () => {
