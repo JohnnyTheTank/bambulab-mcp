@@ -18,6 +18,7 @@ import type { GuiSystem } from "../studio/gui.js";
 import type { StudioLocation } from "../studio/locate.js";
 import type { PresetLibrary } from "../studio/presets.js";
 import type { StudioRunner } from "../studio/slicer.js";
+import type { Background } from "./background.js";
 
 export interface ToolEnv {
   server: McpServer;
@@ -26,10 +27,12 @@ export interface ToolEnv {
   printers: PrinterClient;
   /** Bambu Studio; rejects with a UserError that says how to install it. */
   studio: () => Promise<StudioLocation>;
-  /** Bambu Studio's presets with the user's saved ones; read once per server. */
+  /** Bambu Studio's presets with the user's saved ones; the latter are read again when they changed. */
   presets: () => Promise<PresetLibrary>;
   /** The lookup for a printer's error codes; knows nothing when the report holds no errors or Bambu Studio is missing. */
   errorText: (printer: PrinterEntry, report: RawReport) => Promise<ErrorText>;
+  /** Runs long waits as tasks for clients that can follow them. */
+  background: Background;
   /** What the user was last asked to approve, by action; an approval holds only for that (`approval`). */
   asked: Map<string, string>;
   /** Starts Bambu Studio's command line; a fake in tests. */
@@ -109,6 +112,62 @@ export function safe<A, R extends CallToolResult | InputRequiredResult = CallToo
       return toolError(e);
     }
   };
+}
+
+/**
+ * Sends progress to clients that asked for it with a token; for others it does nothing. A value
+ * has to be higher than the one before, so repeated and lower ones are left out.
+ */
+export function progressReporter(ctx: ServerContext) {
+  const token = (ctx.mcpReq._meta as { progressToken?: string | number } | undefined)?.progressToken;
+  let last = -1;
+  return (progress: number, total: number | undefined, message: string) => {
+    if (token === undefined || !(progress > last)) return;
+    last = progress;
+    void ctx.mcpReq
+      .notify({
+        method: "notifications/progress",
+        params: {
+          progressToken: token,
+          progress,
+          ...(total === undefined ? {} : { total }),
+          message,
+        },
+      })
+      .catch(() => undefined);
+  };
+}
+
+/** Progress of a file transfer: at most once a second, by the bytes of a file with a known size. */
+export function transferProgress(ctx: ServerContext, what: string, total: number) {
+  const report = progressReporter(ctx);
+  let next = 0;
+  return (bytes: number) => {
+    const now = Date.now();
+    if (bytes <= 0 || bytes > total || (now < next && bytes < total)) return;
+    next = now + 1000;
+    report(bytes, total, `${what}: ${Math.floor((bytes / total) * 100)} % of ${Math.round(total / 1024)} KB`);
+  };
+}
+
+/** Signs of life while something runs that does not say how far it is. */
+export async function withHeartbeat<T>(
+  ctx: ServerContext,
+  what: string,
+  work: Promise<T>,
+  everyMs = 5000,
+): Promise<T> {
+  const report = progressReporter(ctx);
+  const began = Date.now();
+  const timer = setInterval(() => {
+    const seconds = Math.round((Date.now() - began) / 1000);
+    report(seconds, undefined, `${what}: ${seconds} s`);
+  }, everyMs);
+  try {
+    return await work;
+  } finally {
+    clearInterval(timer);
+  }
 }
 
 /** "1.2 s" / "340 ms" */

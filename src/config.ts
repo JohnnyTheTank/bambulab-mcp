@@ -24,6 +24,8 @@ export interface Config {
   requireDialog: boolean;
   /** Learnings about slicing and the printers (src/learnings.ts). */
   learningsFile: string;
+  /** Where download_file puts files when no other place is named. */
+  downloadsDir: string;
   /** Limit for one MQTT exchange (status, light, commands) in ms. */
   mqttTimeoutMs: number;
   /** Limit for one Bambu Studio slicing run in ms. */
@@ -109,6 +111,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env, home = os.homed
     learningsFile: env.BAMBU_LEARNINGS_FILE?.trim()
       ? resolve(expandHome(env.BAMBU_LEARNINGS_FILE.trim(), home))
       : join(home, ".config", "bambulab-mcp-v2", "learnings.json"),
+    downloadsDir: join(home, "Downloads"),
     mqttTimeoutMs: positiveInt("BAMBU_MQTT_TIMEOUT_MS", env.BAMBU_MQTT_TIMEOUT_MS, 10_000),
     sliceTimeoutMs: positiveInt("BAMBU_SLICE_TIMEOUT_MS", env.BAMBU_SLICE_TIMEOUT_MS, 900_000),
   };

@@ -1,5 +1,30 @@
 # Changelog — bambulab-mcp-v2
 
+## 1.3.0 — 2026-12-22
+
+### Slicing
+
+- `slice_model` makes `copies`, resizes (`scale`) and turns (`rotate`) models, and slices one plate of a project (`plate_number`).
+- **Changed:** a project saved in Bambu Studio keeps its layout. Before, its objects were always arranged anew; `arrange: true` still does that, and a project for another bed size is arranged anew by itself.
+- **Fixed:** a project saved for another build plate was sliced with the bed temperature of that plate, although the printer list or the call named a different one.
+- **Fixed:** filaments you created in Bambu Studio were missing in `list_presets` and could not be sliced with. Presets saved while the server runs are found without a restart.
+- The result says when the loaded spool holds less than the print needs, or about as much (spools with a Bambu tag). So does the question before `start_print`.
+- Warnings and errors of Bambu Studio in plain words. `inspect_3mf` shows the thumbnail of any plate.
+
+### Printers
+
+- `wait_for_print` runs in the background in clients that support MCP tasks: one call covers a whole print, up to 24 hours. Short breaks of the network do not end it.
+- `set_light` with `picture: true` switches the light on for one camera picture and then back. `camera_snapshot` says when the light is off.
+- New tool `download_file`: copies a file from the SD card to this computer, e.g. a timelapse.
+- A running calibration is called one, with its step, instead of a print with a wrong finish time. All stages Bambu Studio knows are named.
+- **Fixed:** transparent filament was shown, and matched, as black. Printers without a chamber sensor reported 5 °C. Messages about the software were listed as errors.
+- **Fixed:** `delete_file` could delete the file that is being printed. It also shows size and date before you confirm.
+- **Fixed:** cancelling a call did not stop a file transfer. Transfers and slicing report progress to clients that show it.
+
+### Project
+
+- MQTT, the camera port and FTPS are tested over real TLS sockets.
+
 ## 1.2.0 — 2026-12-22
 
 - Printers with a new IP address are found again. When a printer does not answer, the server listens for its announcement on the network and goes on at the new address, after the device there has proved with its Bambu Lab certificate that it is this printer.

@@ -18,7 +18,7 @@ Works with Claude Desktop, Claude Code, ChatGPT (desktop app), OpenAI Codex, Cur
 
 <sub>The dashboard that opens in the chat (example data).</sub>
 
-A local [MCP](https://modelcontextprotocol.io) server for Bambu Lab 3D printers on your network and [Bambu Studio](https://bambulab.com/en/download/studio) on your computer. One server for all your printers: it reads their live status over the LAN (job, progress, finish time, temperatures, AMS spools and humidity, HMS errors in plain words), takes camera pictures, lists the SD card, switches the chamber light, slices models with Bambu Studio's command line and its own presets, reads sliced `.gcode.3mf` files and opens them in Bambu Studio's window. In clients with MCP Apps a live printer dashboard opens in the chat.
+A local [MCP](https://modelcontextprotocol.io) server for Bambu Lab 3D printers on your network and [Bambu Studio](https://bambulab.com/en/download/studio) on your computer. One server for all your printers: it reads their live status over the LAN (job, progress, finish time, temperatures, AMS spools and humidity, HMS errors in plain words), takes camera pictures, lists the SD card and copies files such as timelapses from it, switches the chamber light, slices models with Bambu Studio's command line and its own presets, reads sliced `.gcode.3mf` files and opens them in Bambu Studio's window. In clients with MCP Apps a live printer dashboard opens in the chat.
 
 **Safe by default.** Out of the box it can look but not act: pausing, stopping, uploading and starting prints exist only after you switch them on, and stopping a print, deleting a file or starting a print still needs your go-ahead. A print starts only when the file was sliced for that printer and nozzle and the right filament is loaded. Access codes never appear in a tool result.
 
@@ -36,7 +36,7 @@ Not a fit: printers outside your LAN (the server does not use the Bambu cloud), 
 you: "What are my printers doing?"
  └─ printer_status ─► a1: RUNNING "bracket", 63 %, layer 88/140, done at 16:40 · a1mini: IDLE
 you: "Show me the A1."
- └─ set_light on ─► camera_snapshot ─► a picture of the print bed
+ └─ set_light (on, picture) ─► a picture of the print bed, and the light is off again
 you: "Tell me when the first layer is done, with a picture."
  └─ wait_for_print (until_layer 2, snapshot) ─► layer 2 reached ─► a picture of the first layer
 you: "Slice ~/models/hook.3mf for the A1 mini, PETG, 4 walls."
@@ -53,6 +53,9 @@ More to ask for:
 - *"What does the error on the P2S mean, and what do I have to do?"*
 - *"Slice sign.stl in white and letters.stl in black as one object."*
 - *"Slice the table with PETG and use Support for PLA/PETG for the support interface."*
+- *"Six of these hooks, 20 % bigger, lying on their back."*
+- *"Slice only plate 2 of box.3mf, as I arranged it."*
+- *"Copy the last timelapse to my Downloads folder."*
 - *"The hook came off the plate. Slice it again with a brim, and remember that for tall PETG parts."*
 
 ## Quickstart
@@ -264,7 +267,7 @@ The server talks to your printers on the LAN only, with the same protocols Bambu
 
 | Level | Switch | Tools |
 |---|---|---|
-| Look | always on | `printer_status`, `wait_for_print`, `camera_snapshot`, `list_files`, `show_dashboard`, `check_setup`, the Bambu Studio tools |
+| Look | always on | `printer_status`, `wait_for_print`, `camera_snapshot`, `list_files`, `download_file` (writes only on this computer), `show_dashboard`, `check_setup`, the Bambu Studio tools |
 | Light | always on | `set_light` (the chamber light, nothing else) |
 | Control | `BAMBU_ALLOW_CONTROL=true` | `control_print` (pause, resume, stop), `set_speed`, `set_fan`, `delete_file` |
 | Print | `BAMBU_ALLOW_PRINT=true` | `upload_file`, `start_print` |
@@ -272,7 +275,7 @@ The server talks to your printers on the LAN only, with the same protocols Bambu
 - Tools behind a switch that is off are not registered: the assistant does not see them at all.
 - `control_print` with `stop`, `delete_file` and `start_print` need your approval. Clients that can show dialogs (MCP elicitation) ask you directly; otherwise the model passes `confirm: true`, which the server's instructions allow only after you agreed in the conversation. The model sets that flag, so keep your client's tool approval on for these tools as a second guard, or set `BAMBU_REQUIRE_DIALOG=true`: then only the dialog counts.
 - `start_print` reads the file on the SD card first. It is refused when the file was sliced for another printer model or nozzle, when the materials are not loaded (you can accept a different material, never a different printer), while the printer is busy, and when one of these cannot be checked, for example because the printer list has no `model`. The approval names the plate, time, filament and slots, and holds only for that: when another job runs or a spool was swapped meanwhile, you are asked again.
-- `upload_file` refuses files for another printer or nozzle. It and `slice_model` replace an existing file only when told to.
+- `upload_file` refuses files for another printer or nozzle. It, `slice_model` and `download_file` replace an existing file only when told to.
 - Learnings (`record_learning`) are notes about slicing. They cannot switch anything on or replace an approval.
 - Access codes stay in the printer list. Results, errors and logs never contain them; RTSP addresses are shown as `bblp:***@`.
 - For the address in your printer list TLS verification is off. Use the server on a network you trust.
@@ -303,14 +306,15 @@ All optional. Set them in the `env` block of your client's configuration ([`.env
 |---|---|
 | `check_setup` | Printers (names, models, addresses, camera type), Bambu Studio and its presets, ffmpeg, the control switches; `probe_printers` tests every printer and names printers on the network that are not in the list |
 | `printer_status` | Live status of one printer or all: state, job, stage, progress, layer, remaining and finish time, temperatures, nozzle, fans, AMS spools with colour and remaining amount, humidity and temperature of an AMS with sensors, HMS errors with their meaning (from Bambu Studio's files). `full: true` adds the raw report. Opens the dashboard in clients with MCP Apps |
-| `wait_for_print` | Waits until the running print is finished, fails, is paused (also when the filament runs out) or reports a new error; `until_percent` and `until_layer` add a point to wait for, `snapshot` a camera picture. Returns after `max_minutes` (default 3, up to 60) with the status when nothing happened |
+| `wait_for_print` | Waits until the running print is finished, fails, is paused (also when the filament runs out) or reports a new error; `until_percent` and `until_layer` add a point to wait for, `snapshot` a camera picture. In clients that support MCP tasks it runs in the background, for a whole print (up to 24 hours). In others it returns after `max_minutes` (default 3, up to 60) with the status when nothing happened |
 | `show_dashboard` | The live printer dashboard in the chat: state, progress, temperatures, spools, errors, a camera picture and the light switch per printer, refreshed every 15 s. Clients without MCP Apps get the status as text |
-| `camera_snapshot` | One JPEG from a printer's camera: A1 and P1 series over port 6000, X1, H2 and P2 series over RTSP with ffmpeg |
+| `camera_snapshot` | One JPEG from a printer's camera: A1 and P1 series over port 6000, X1, H2 and P2 series over RTSP with ffmpeg. Says when the light is off |
 | `list_files` | Files on the SD card, newest first, with size and date; without `folder` the top level, `/cache`, `/model` and `/timelapse` |
-| `set_light` | Chamber light on or off |
-| `slice_model` | Slices an STL, 3MF, STEP or OBJ with Bambu Studio's command line into a `.gcode.3mf`, for the nozzle the printer reports and (unless told otherwise) its loaded filament, its plate and the standard process; `settings` changes single values, each checked against the result. `filaments`, `more_files` and `assemble` for several materials. An existing file is kept: the default name gets a number, a given `output` needs `overwrite: true`. Returns presets, print time and filament |
+| `download_file` | Copies a file from the SD card to this computer, e.g. a timelapse, by default into the Downloads folder. An existing file is kept unless `overwrite: true` |
+| `set_light` | Chamber light on or off; with `picture: true` it is on only for one camera picture, which is returned |
+| `slice_model` | Slices an STL, 3MF, STEP or OBJ with Bambu Studio's command line into a `.gcode.3mf`, for the nozzle the printer reports and (unless told otherwise) its loaded filament, its plate and the standard process; `settings` changes single values, each checked against the result. `filaments`, `more_files` and `assemble` for several materials; `copies`, `scale`, `rotate`, `plate_number` and `arrange` for what is on the plate. An existing file is kept: the default name gets a number, a given `output` needs `overwrite: true`. Returns presets, print time and filament |
 | `list_presets` | Process and filament presets that fit a printer and its nozzle, Bambu Studio's and your own (`[user]`), and the learnings for the printer |
-| `inspect_3mf` | Reads a `.gcode.3mf` or `.3mf`: per plate time, filament (type, colour, grams), objects, warnings; presets and changed settings; `include_preview` adds the plate thumbnail |
+| `inspect_3mf` | Reads a `.gcode.3mf` or `.3mf`: per plate time, filament (type, colour, grams), objects, warnings; presets and changed settings; `include_preview` adds the thumbnail of the first plate or of `plate_number` |
 | `open_in_bambu_studio` | Opens a file in Bambu Studio's window, starting it when needed |
 | `record_learning`, `list_learnings`, `forget_learning` | Short lessons from earlier prints ("tall PETG parts need a brim"), per printer and filament. Forgotten ones stay in the file, marked |
 | `control_print` | Pause, resume or stop the running print (`stop` needs `confirm: true`). Needs `BAMBU_ALLOW_CONTROL` |
@@ -331,6 +335,10 @@ Resources: `bambu://printers`, `bambu://printer/{name}` (with live status), `bam
 - `settings` changes single process or filament settings by their Bambu Studio key (`sparse_infill_density`, `wall_loops`, `enable_support`, `brim_type`, …). After slicing each one is checked against the result; an unknown key is an error.
 - Bambu Studio's window opens a `.gcode.3mf` as a project and resets every setting the file does not list as changed. The command line leaves that list empty, so the server fills it in and writes the plate type to the plate: the file opens in the window with your changes (shown in orange).
 - Several filaments: `filaments` lists them as filament 1, 2, … A 3MF from Bambu Studio keeps its own assignment, painted colours included. STL, STEP and OBJ models get theirs from `file_filament` and `more_files`; `assemble: true` joins them into one object. Supports in another material: `support_filament` or `support_interface_filament` in `settings`. A filament setting takes one value per filament then (`"nozzle_temperature": [220, 245]`). On the H2D Bambu Studio decides which nozzle prints which filament.
+- A project saved in Bambu Studio keeps its plates and the layout you gave them; `plate_number` slices one of them. When it was made for a printer with another bed size, or with `arrange: true`, the objects are arranged anew. Every other model is arranged on the plate.
+- `copies` multiplies the model (up to 200), `scale` resizes it (1.5 is 150 %, 25.4 turns inches into millimetres), `rotate` turns it around x, y and z in degrees. Copies of an STL that do not fit go on further plates; copies of a project have to fit on its plate, otherwise it is an error.
+- The bed is heated for the build plate you name (`plate`) or the one in the printer list, also when the project was saved for another one.
+- When the spool with a Bambu tag holds less than the print needs, or about as much, the result says so. The printer measures in steps of 1 %, up to 10 g on a full spool.
 - Print time, weight and metres are those of the first plate; for a 3MF with several plates the result lists each one.
 - The command line caps acceleration below the preset's value on some printers (6000 mm/s² on the A1 and A1 mini); a slice in the window can be a little faster.
 
@@ -352,13 +360,13 @@ What went wrong once should not go wrong again: when you correct the assistant o
 
 - LAN only. The Bambu cloud, Bambu Handy and printers on other networks are not supported.
 - After `set_light` or a control command the status can show the old state for a few seconds.
-- `wait_for_print` works while the chat is open and the assistant is waiting; it does not send notifications later. Many clients cut off long calls, so for a long print the assistant calls it again and again, which uses tokens: ask for the finish time instead when hours are left.
+- `wait_for_print` works while the client is open; it does not send notifications later. In clients that support MCP tasks (an extension of the protocol that is still marked experimental) one call covers the whole print. Other clients often cut off long calls, so for a long print the assistant calls it again and again, which uses tokens: ask for the finish time instead when hours are left.
 - A printer with a new address is found only on the same network segment. The new address is kept until the server ends, not written to your printer list.
 - Fan values may be set again by the print's G-code at the next layer.
 - The RTSP camera (X1, H2, P2) needs ffmpeg and takes a few seconds per picture. RTSP, the H2 series with its two nozzles, AMS humidity, AMS HT and the newest models (H2C, X2D, H3C, P3C) are implemented from the protocol but not tested on hardware; reports are welcome.
 - Printing and control need Developer mode on newer firmware (see [The printer does not answer](#1-add-your-printers)). An A1 without it refused `start_print`; a successful start through this server has not been tested on hardware yet.
 - `start_print` does not start prints on printers with several nozzles (H2D, H2D Pro, H2C, X2D, H3C, P3C): the server does not send which nozzle prints which filament. Slicing for them works; start the print from Bambu Studio.
-- The printers send files slowly (about 200 KB/s on an A1 mini), so the check in `start_print` takes a while for a large file that this server did not upload.
+- The printers send files slowly (about 200 KB/s on an A1 mini), so `download_file` needs minutes for a long timelapse, and the check in `start_print` takes a while for a large file that this server did not upload.
 - Slicing is tested on macOS and, with the AppImage, on Linux. On Windows the command line is the same, but not verified; neither are `open_in_bambu_studio` and the default paths on Windows and Linux.
 
 ## Development
@@ -372,7 +380,7 @@ npm run bundle       # optional: build/bambulab-mcp-v2-<version>.mcpb for Claude
 ```
 
 ```bash
-npm test             # tests with fake printers and a fake Bambu Studio, plus a smoke test with the real one when it is installed
+npm test             # tests with fake printers (the protocols over real sockets) and a fake Bambu Studio, plus a smoke test with the real one when it is installed
 npm run typecheck
 npm run lint
 npx tsx src/index.ts --check                                  # the setup report with your real printers

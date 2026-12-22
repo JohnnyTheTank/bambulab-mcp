@@ -3,6 +3,8 @@ import { chmod, mkdtemp, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { Client, InMemoryTransport } from "@modelcontextprotocol/client";
+import type { TasksClientExtension } from "@modelcontextprotocol/client/ext/tasks";
+import { serveStdio } from "@modelcontextprotocol/server/stdio";
 import { type Config, loadConfig } from "../src/config.js";
 import type { RawReport } from "../src/printer/status.js";
 import { createServer } from "../src/server.js";
@@ -97,6 +99,10 @@ export interface ConnectOptions {
   /** Slice with the real Bambu Studio (smoke test); pass its location as `studio`. */
   realRunner?: boolean;
   gui?: ReturnType<typeof fakeGui>;
+  /** Connect with protocol revision 2026-07-28 through the entry `src/index.ts` uses. */
+  modern?: boolean;
+  /** The client can follow tasks (needs `modern`). */
+  tasks?: TasksClientExtension;
   /** The client declares form elicitation and answers every dialog with this. */
   elicit?: (message: string) => {
     action: "accept" | "decline" | "cancel";
@@ -125,6 +131,8 @@ export async function connect(t: TestEnv, opts: ConnectOptions = {}) {
           : {}),
         ...(opts.elicit ? { elicitation: { form: {} } } : {}),
       },
+      ...(opts.modern ? { versionNegotiation: { mode: "auto" as const } } : {}),
+      ...(opts.tasks ? { extensions: [opts.tasks] } : {}),
     },
   );
   const { elicit } = opts;
@@ -133,7 +141,8 @@ export async function connect(t: TestEnv, opts: ConnectOptions = {}) {
       elicit((req.params as { message: string }).message),
     );
   const [clientSide, serverSide] = InMemoryTransport.createLinkedPair();
-  await server.connect(serverSide);
+  if (opts.modern) serveStdio(() => server, { transport: serverSide });
+  else await server.connect(serverSide);
   await client.connect(clientSide);
   return {
     client,

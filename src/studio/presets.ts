@@ -3,7 +3,7 @@
  * resolve that: a preset passed as it is gives a partial config. So machine, process and filament
  * presets are merged with their parents here.
  */
-import { readdirSync, readFileSync } from "node:fs";
+import { readdirSync, readFileSync, statSync } from "node:fs";
 import path from "node:path";
 import { UserError } from "../errors.js";
 
@@ -41,14 +41,90 @@ function jsonFiles(dir: string): string[] {
   }
 }
 
+function subfolders(dir: string): string[] {
+  try {
+    return readdirSync(dir);
+  } catch {
+    return []; // No user presets.
+  }
+}
+
+/**
+ * The files of the user's saved presets. `base` below the filament folder holds the filaments the
+ * user created; the ones saved from a system filament are next to it.
+ */
+function userFiles(userDir: string): { file: string; kind: string }[] {
+  return subfolders(userDir).flatMap((account) =>
+    [
+      ["process", "process"],
+      ["filament", "filament"],
+      ["filament", path.join("filament", "base")],
+    ].flatMap(([kind, dir]) =>
+      jsonFiles(path.join(userDir, account, dir!)).map((file) => ({ file, kind: kind! })),
+    ),
+  );
+}
+
+/** Changes when a user preset is added, removed or saved again. */
+function signature(files: { file: string }[]): string {
+  return files
+    .map(({ file }) => {
+      try {
+        const { mtimeMs, size } = statSync(file);
+        return `${file}|${mtimeMs}|${size}`;
+      } catch {
+        return file;
+      }
+    })
+    .join("\n");
+}
+
+function readPreset(file: string, kind: string, user: boolean): Entry | undefined {
+  try {
+    const data = JSON.parse(readFileSync(file, "utf8")) as PresetData;
+    // Saved user presets carry no "type", so the folder says what a preset is.
+    return data && typeof data.name === "string" ? { data, kind: data.type ?? kind, user } : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 export class PresetLibrary {
   private index: Map<string, Entry> | undefined;
   private flatCache = new Map<string, Record<string, unknown>>();
+  private userSignature = "";
 
   constructor(
     readonly systemDir: string,
     readonly userDir: string,
   ) {}
+
+  /**
+   * This library, or a new one when the user saved, changed or deleted a preset since it was read.
+   * Bambu Studio's own presets are taken over: reading them again takes long, and they change only
+   * with an update of Bambu Studio.
+   */
+  current(): PresetLibrary {
+    if (!this.index || signature(userFiles(this.userDir)) === this.userSignature) return this;
+    const next = new PresetLibrary(this.systemDir, this.userDir);
+    const own = [...this.index].filter(([, entry]) => !entry.user);
+    next.index = new Map(own);
+    next.addUserPresets(next.index);
+    for (const [name] of own) {
+      const flat = this.flatCache.get(name);
+      if (flat) next.flatCache.set(name, flat);
+    }
+    return next;
+  }
+
+  private addUserPresets(index: Map<string, Entry>) {
+    const files = userFiles(this.userDir);
+    this.userSignature = signature(files);
+    for (const { file, kind } of files) {
+      const entry = readPreset(file, kind, true);
+      if (entry && !index.has(entry.data.name)) index.set(entry.data.name, entry);
+    }
+  }
 
   /** Every preset by name: Bambu Studio's own, then the user's saved process and filament presets. */
   presets(): Map<string, Entry> {
@@ -60,31 +136,13 @@ export class PresetLibrary {
       );
     }
     const index = new Map<string, Entry>();
-    const add = (file: string, kind: string, user: boolean) => {
-      let data: PresetData;
-      try {
-        data = JSON.parse(readFileSync(file, "utf8"));
-      } catch {
-        return;
-      }
-      // Saved user presets carry no "type", so the folder says what a preset is.
-      if (data && typeof data.name === "string" && !index.has(data.name))
-        index.set(data.name, { data, kind: data.type ?? kind, user });
-    };
     for (const kind of ["machine", "process", "filament"]) {
-      for (const file of jsonFiles(path.join(this.systemDir, kind))) add(file, kind, false);
-    }
-    let accounts: string[] = [];
-    try {
-      accounts = readdirSync(this.userDir);
-    } catch {
-      // No user presets.
-    }
-    for (const account of accounts) {
-      for (const kind of ["process", "filament"]) {
-        for (const file of jsonFiles(path.join(this.userDir, account, kind))) add(file, kind, true);
+      for (const file of jsonFiles(path.join(this.systemDir, kind))) {
+        const entry = readPreset(file, kind, false);
+        if (entry && !index.has(entry.data.name)) index.set(entry.data.name, entry);
       }
     }
+    this.addUserPresets(index);
     this.index = index;
     return index;
   }
@@ -257,6 +315,8 @@ export class PresetLibrary {
     out.from = "User";
     out.inherits = this.systemName(name);
     out.name = name;
+    // Filaments the user created inherit nothing, and saved presets do not say what they are.
+    out.type ??= this.get(name)?.kind;
     delete out.instantiation;
     delete out.setting_id;
     delete out.is_custom_defined;

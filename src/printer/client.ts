@@ -26,6 +26,7 @@ import {
   setLight,
   setSpeedLevel,
   startPrint,
+  type WatchOptions,
   watchReports,
 } from "./mqtt.js";
 import { Relocator } from "./relocate.js";
@@ -37,17 +38,18 @@ export interface CallOptions {
   timeoutMs?: number;
 }
 
+export interface TransferCallOptions extends CallOptions {
+  /** Called with the bytes sent or received so far. */
+  onBytes?: (bytes: number) => void;
+}
+
 export interface PrinterClient {
   report(p: PrinterEntry, o?: CallOptions): Promise<{ report: RawReport; partial: boolean }>;
   /**
    * Keeps a connection open and hands the merged report to `onReport` after every change, until it
    * returns true or the time is up. Throws when the printer is gone for a while.
    */
-  watch(
-    p: PrinterEntry,
-    onReport: (report: RawReport) => boolean,
-    o: { timeoutMs: number; signal?: AbortSignal },
-  ): Promise<void>;
+  watch(p: PrinterEntry, onReport: (report: RawReport) => boolean, o: WatchOptions): Promise<void>;
   setLight(p: PrinterEntry, on: boolean, o?: CallOptions): Promise<{ confirmed: boolean }>;
   control(p: PrinterEntry, action: PrintAction, o?: CallOptions): Promise<{ confirmed: boolean }>;
   speed(p: PrinterEntry, level: 1 | 2 | 3 | 4, o?: CallOptions): Promise<{ confirmed: boolean }>;
@@ -58,8 +60,8 @@ export interface PrinterClient {
   listFiles(p: PrinterEntry, folder: string | undefined, o?: CallOptions): Promise<Listing>;
   /** Size and date of a file on the SD card, undefined when it is not there. */
   fileInfo(p: PrinterEntry, remotePath: string, o?: CallOptions): Promise<RemoteFile | undefined>;
-  download(p: PrinterEntry, remotePath: string, localPath: string, o?: CallOptions): Promise<void>;
-  upload(p: PrinterEntry, localPath: string, remotePath: string, o?: CallOptions): Promise<void>;
+  download(p: PrinterEntry, remotePath: string, localPath: string, o?: TransferCallOptions): Promise<void>;
+  upload(p: PrinterEntry, localPath: string, remotePath: string, o?: TransferCallOptions): Promise<void>;
   deleteFile(p: PrinterEntry, remotePath: string, o?: CallOptions): Promise<void>;
   /** Printers that announce themselves on the network. Unproven: anybody can send such a message. */
   discover(o?: CallOptions): Promise<Announcement[]>;
@@ -74,6 +76,11 @@ const TRANSFER_TIMEOUT_MS = 120_000;
 
 export function realPrinterClient(config: Config): PrinterClient {
   const mqtt = (o?: CallOptions) => ({ timeoutMs: o?.timeoutMs ?? config.mqttTimeoutMs, signal: o?.signal });
+  const ftp = (o?: TransferCallOptions, timeoutMs = FTP_TIMEOUT_MS) => ({
+    timeoutMs: o?.timeoutMs ?? timeoutMs,
+    signal: o?.signal,
+    onBytes: o?.onBytes,
+  });
   const relocator = new Relocator({
     listen: listenForPrinters,
     verify: (host, serial) => verifyIdentity(host, serial),
@@ -97,15 +104,13 @@ export function realPrinterClient(config: Config): PrinterClient {
       if (protocol === "rtsp") return at(p, o, (q) => fetchFrameRtsp(q, config.ffmpegPath ?? "ffmpeg", opts));
       return at(p, o, (q) => fetchFramePort6000(q, opts));
     },
-    listFiles: (p, folder, o) => at(p, o, (q) => listFiles(q, folder, o?.timeoutMs ?? FTP_TIMEOUT_MS)),
-    fileInfo: (p, remote, o) => at(p, o, (q) => fileInfo(q, remote, o?.timeoutMs ?? FTP_TIMEOUT_MS)),
+    listFiles: (p, folder, o) => at(p, o, (q) => listFiles(q, folder, ftp(o))),
+    fileInfo: (p, remote, o) => at(p, o, (q) => fileInfo(q, remote, ftp(o))),
     download: (p, remote, local, o) =>
-      at(p, o, (q) => downloadFile(q, remote, local, o?.timeoutMs ?? TRANSFER_TIMEOUT_MS)),
+      at(p, o, (q) => downloadFile(q, remote, local, ftp(o, TRANSFER_TIMEOUT_MS))),
     upload: (p, local, remote, o) =>
-      at(p, o, async (q) => {
-        await uploadFile(q, local, remote, o?.timeoutMs ?? TRANSFER_TIMEOUT_MS);
-      }),
-    deleteFile: (p, remote, o) => at(p, o, (q) => deleteFile(q, remote, o?.timeoutMs ?? FTP_TIMEOUT_MS)),
+      at(p, o, (q) => uploadFile(q, local, remote, ftp(o, TRANSFER_TIMEOUT_MS))),
+    deleteFile: (p, remote, o) => at(p, o, (q) => deleteFile(q, remote, ftp(o))),
     discover: (o) => listenForPrinters(o),
     movedTo: (p) => relocator.movedTo(p),
   };

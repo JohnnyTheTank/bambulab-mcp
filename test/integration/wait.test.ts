@@ -1,7 +1,8 @@
-import { afterEach, describe, expect, it } from "vitest";
+import { TasksClientExtension } from "@modelcontextprotocol/client/ext/tasks";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { type PrintEvent, printEvent } from "../../src/printer/events.js";
 import type { RawReport } from "../../src/printer/status.js";
-import { IDLE_REPORT, PRINTING_REPORT } from "../fakes.js";
+import { CALIBRATION_REPORT, IDLE_REPORT, PRINTING_REPORT, type WatchStep } from "../fakes.js";
 import { type Connected, connect, type TestEnv, testEnv } from "../helpers.js";
 
 let t: TestEnv;
@@ -12,7 +13,7 @@ afterEach(async () => {
 });
 
 async function wait(
-  steps: (RawReport | Error | "time is up")[],
+  steps: WatchStep[],
   args: Record<string, unknown> = {},
   report: RawReport = PRINTING_REPORT,
 ) {
@@ -70,6 +71,11 @@ describe("wait_for_print", () => {
     expect(r.data).toMatchObject({ printer: "a1", event: "finished", status: { state: "FINISH" } });
   });
 
+  it("waits for a calibration too, and calls it that", async () => {
+    const r = await wait([{ mc_percent: 90 }, { gcode_state: "FINISH" }], {}, CALIBRATION_REPORT);
+    expect(r.text).toMatch(/^a1: the calibration is finished\./);
+  });
+
   it("returns on a pause, with the error that came with it", async () => {
     const r = await wait([{ gcode_state: "PAUSE", print_error: 0x0300800a }, { gcode_state: "FINISH" }]);
     expect(r.data).toMatchObject({ event: "paused" });
@@ -107,7 +113,7 @@ describe("wait_for_print", () => {
     await t.cleanup();
     const started = await wait([{ gcode_state: "PREPARE", subtask_name: "hook" }], {}, IDLE_REPORT);
     expect(started.data).toMatchObject({ event: "still_printing" });
-    expect(started.text).toMatch(/"hook" is still printing/);
+    expect(started.text).toMatch(/"hook" is still running/);
     expect(c.printers.calls.every((x) => ["report", "watch"].includes(x.method))).toBe(true);
   });
 
@@ -125,9 +131,87 @@ describe("wait_for_print", () => {
       { name: "wait_for_print", arguments: { printer: "a1" } },
       { onprogress: (p) => seen.push(p.progress) },
     );
-    expect(seen).toEqual([43, 44]);
+    expect(seen).toEqual([42, 43, 44]);
     const off = await c.call("wait_for_print", { printer: "x1c" });
     expect(off.isError).toBe(true);
     expect(off.text).toMatch(/x1c: no answer/);
+  });
+});
+
+describe("wait_for_print as a background task", () => {
+  const args = { name: "wait_for_print", arguments: { printer: "a1" } as Record<string, unknown> };
+  let tasks: TasksClientExtension;
+  async function start(steps: WatchStep[], report: RawReport = PRINTING_REPORT, more = {}) {
+    tasks = new TasksClientExtension();
+    t = await testEnv();
+    c = await connect(t, { modern: true, tasks, reports: { a1: report } });
+    c.printers.watched.set("a1", steps);
+    const outcome = await tasks.callTool({ ...args, arguments: { ...args.arguments, ...more } });
+    if (outcome.kind !== "task") throw new Error(`no task: ${JSON.stringify(outcome.result)}`);
+    return outcome.task.taskId;
+  }
+  /** A step of the fake printer that lasts until the test lets go. */
+  function gate() {
+    let open = () => {};
+    const opened = new Promise<void>((resolve) => {
+      open = resolve;
+    });
+    return { step: () => opened, open: () => open() };
+  }
+
+  it("answers at once, tells how far the print is and has the result in the end", async () => {
+    const { step, open } = gate();
+    const id = await start([{ mc_percent: 60 }, step, { gcode_state: "FINISH" }]);
+    await vi.waitFor(async () => {
+      expect(await tasks.get(id)).toMatchObject({
+        status: "working",
+        statusMessage: expect.stringMatching(/^a1: 60 %, layer \d+\/\d+$/),
+      });
+    });
+    open();
+    const done = await tasks.waitFor(id, { pollIntervalMs: 10 });
+    expect(done).toMatchObject({
+      status: "completed",
+      result: { structuredContent: { event: "finished", printer: "a1" } },
+    });
+    // A whole print fits, and a short break of the network does not end it.
+    const watch = c.printers.calls.find((x) => x.method === "watch")!.args[0] as Record<string, number>;
+    expect(watch.timeoutMs! / 3_600_000).toBeCloseTo(24, 1);
+    expect(watch.goneAfterMs).toBe(600_000);
+  });
+
+  it("keeps to max_minutes when it is given", async () => {
+    const id = await start(["time is up"], PRINTING_REPORT, { max_minutes: 10 });
+    const done = await tasks.waitFor(id, { pollIntervalMs: 10 });
+    expect(done).toMatchObject({ result: { structuredContent: { event: "still_printing" } } });
+    const watch = c.printers.calls.find((x) => x.method === "watch")!.args[0] as Record<string, number>;
+    expect(watch.timeoutMs! / 60_000).toBeCloseTo(10, 1);
+  });
+
+  it("lets go of the printer when the task is cancelled", async () => {
+    const id = await start(["silence"]);
+    await tasks.cancel(id);
+    await vi.waitFor(() => expect(c.printers.calls.at(-1)!.method).toBe("watch ended"));
+    expect(await tasks.get(id)).toMatchObject({ status: "cancelled" });
+  });
+
+  it("lets go of the printer when the client disconnects", async () => {
+    await start(["silence"]);
+    await c.client.close();
+    await vi.waitFor(() => expect(c.printers.calls.at(-1)!.method).toBe("watch ended"));
+  });
+
+  it("answers directly when the printer cannot be reached", async () => {
+    await start(["time is up"]);
+    const off = await tasks.callTool({ ...args, arguments: { printer: "x1c" } });
+    expect(off).toMatchObject({ kind: "result", result: { isError: true } });
+  });
+
+  it("waits in the call for clients that cannot follow tasks", async () => {
+    t = await testEnv();
+    c = await connect(t, { modern: true, reports: { a1: PRINTING_REPORT } });
+    c.printers.watched.set("a1", [{ gcode_state: "FINISH" }]);
+    expect(c.client.getServerCapabilities()?.extensions).toHaveProperty("io.modelcontextprotocol/tasks");
+    expect((await c.call("wait_for_print", { printer: "a1" })).data).toMatchObject({ event: "finished" });
   });
 });

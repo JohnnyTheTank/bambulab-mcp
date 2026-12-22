@@ -7,6 +7,7 @@ import { stat } from "node:fs/promises";
 import path from "node:path";
 import { UserError } from "../errors.js";
 import { readArchive } from "./archive.js";
+import { decodeXml, sliceWarnings } from "./messages.js";
 import { PROJECT_SETTINGS, printDuration, SLICE_INFO, xmlAttribute } from "./slicer.js";
 
 export interface PlateInfo {
@@ -53,7 +54,10 @@ export interface Inspection {
 
 const first = (value: unknown) => ([] as unknown[]).concat(value ?? [])[0];
 const decode = (bytes: Uint8Array | undefined) => (bytes ? new TextDecoder().decode(bytes) : "");
-const attr = (tag: string, name: string) => new RegExp(`\\b${name}="([^"]*)"`).exec(tag)?.[1];
+const attr = (tag: string, name: string) => {
+  const value = new RegExp(`\\b${name}="([^"]*)"`).exec(tag)?.[1];
+  return value === undefined ? undefined : decodeXml(value);
+};
 const num = (value: unknown) => {
   const n = Number(value);
   return Number.isFinite(n) ? n : undefined;
@@ -94,9 +98,7 @@ export function parseSliceInfo(xml: string): PlateInfo[] {
       const name = attr(tag, "name");
       if (name && attr(tag, "skipped") !== "true") plate.objects.push(name);
     }
-    plate.warnings = [...new Set([...body!.matchAll(/<warning msg="([^"]*)"/g)].map((m) => m[1]!))].filter(
-      (message) => message !== "not_support_traditional_timelapse",
-    );
+    plate.warnings = sliceWarnings(body!);
     plates.push(plate);
   }
   return plates;
@@ -109,6 +111,7 @@ export function parseModelObjects(xml: string): string[] {
     .filter((n): n is string => Boolean(n));
 }
 
+/** Pictures of the first plate or the whole project, best first. */
 const THUMBNAILS = [
   "Metadata/plate_1.png",
   "Metadata/thumbnail.png",
@@ -117,7 +120,10 @@ const THUMBNAILS = [
   "Auxiliaries/.thumbnails/thumbnail_3mf.png",
 ];
 
-export async function inspect3mf(file: string): Promise<Inspection> {
+/** `plate`: whose picture to read. Default: the first one. */
+export async function inspect3mf(file: string, plate?: number): Promise<Inspection> {
+  const pictures =
+    plate === undefined ? THUMBNAILS : [`Metadata/plate_${plate}.png`, `Metadata/plate_${plate}_small.png`];
   if (!path.isAbsolute(file)) throw new UserError("Give the file as an absolute path.");
   const info = await stat(file).catch(() => undefined);
   if (!info?.isFile()) throw new UserError(`There is no file at ${file}.`);
@@ -127,7 +133,7 @@ export async function inspect3mf(file: string): Promise<Inspection> {
   try {
     entries = await readArchive(
       file,
-      (n) => n === SLICE_INFO || n === PROJECT_SETTINGS || n === "3D/3dmodel.model" || THUMBNAILS.includes(n),
+      (n) => n === SLICE_INFO || n === PROJECT_SETTINGS || n === "3D/3dmodel.model" || pictures.includes(n),
     );
   } catch (e) {
     throw new UserError(`${file} is not a readable 3MF (ZIP) file: ${(e as Error).message}`);
@@ -178,7 +184,7 @@ export async function inspect3mf(file: string): Promise<Inspection> {
     const objects = parseModelObjects(decode(entries["3D/3dmodel.model"]));
     if (objects.length) out.objects = objects;
   }
-  const thumb = THUMBNAILS.find((n) => entries[n]?.length);
+  const thumb = pictures.find((n) => entries[n]?.length);
   if (thumb) out.thumbnail = { entry: thumb, png: entries[thumb]! };
   return out;
 }
@@ -213,7 +219,7 @@ export function describeInspection(i: Inspection): string {
     if (p.objects.length) parts.push(`objects: ${p.objects.join(", ")}`);
     if (p.support_used) parts.push("uses supports");
     if (p.outside) parts.push("an object lies outside the plate");
-    if (p.warnings.length) parts.push(`warnings: ${p.warnings.join(", ")}`);
+    if (p.warnings.length) parts.push(`warnings: ${p.warnings.join(" ").replace(/\.$/, "")}`);
     lines.push(`${parts.join(", ")}.`);
   }
   if (i.objects?.length) lines.push(`Objects: ${i.objects.join(", ")}.`);

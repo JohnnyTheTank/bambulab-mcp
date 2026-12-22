@@ -1,12 +1,13 @@
 /**
- * The printer's SD card over implicit FTPS on port 990 (user "bblp", the access code). Listing is
- * always allowed; uploading and deleting are registered only with BAMBU_ALLOW_PRINT and
+ * The printer's SD card over implicit FTPS on port 990 (user "bblp", the access code). Listing and
+ * downloading are always allowed; uploading and deleting are registered only with BAMBU_ALLOW_PRINT and
  * BAMBU_ALLOW_CONTROL.
  */
 import { type FileInfo, Client as FtpClient } from "basic-ftp";
 import { UserError } from "../errors.js";
 import type { PrinterConfig } from "../printers.js";
 import { printerTls } from "./identity.js";
+import { abortError } from "./mqtt.js";
 
 export const MAX_FILES_PER_FOLDER = 100;
 /** Without a folder: the top level plus these folders, where prints and recordings are kept. */
@@ -78,30 +79,51 @@ export function describeEntries(
   return listed;
 }
 
-async function connect(printer: PrinterConfig, timeoutMs: number): Promise<FtpClient> {
+export interface FtpOptions {
+  /** Silence on the connection, not the whole call. */
+  timeoutMs: number;
+  signal?: AbortSignal;
+}
+export interface TransferOptions extends FtpOptions {
+  /** Called with the bytes sent or received so far. */
+  onBytes?: (bytes: number) => void;
+}
+
+/** Connects, runs `use` and disconnects. The signal closes the connection, also in the middle of a transfer. */
+async function withCard<T>(
+  printer: PrinterConfig,
+  { timeoutMs, signal }: FtpOptions,
+  use: (client: FtpClient) => Promise<T>,
+): Promise<T> {
+  if (signal?.aborted) throw abortError();
   const client = new FtpClient(timeoutMs);
+  const onAbort = () => client.close();
+  signal?.addEventListener("abort", onAbort, { once: true });
   try {
     await client.access({
       host: printer.host,
-      port: 990,
+      port: printer.ports?.ftps ?? 990,
       user: "bblp",
       password: printer.access_code,
       secure: "implicit",
       // The host is needed so the data connection resumes the TLS session of the control connection.
       secureOptions: { ...printerTls(printer), host: printer.host },
     });
-    return client;
+    const value = await use(client);
+    if (signal?.aborted) throw abortError();
+    return value;
   } catch (e) {
+    throw signal?.aborted ? abortError() : e;
+  } finally {
+    signal?.removeEventListener("abort", onAbort);
     client.close();
-    throw e;
   }
 }
 
 /** Lists one folder, or the top level and DEFAULT_FOLDERS. Nothing is read, written or deleted. */
-export async function listFiles(printer: PrinterConfig, folder: string | undefined, timeoutMs: number) {
-  const client = await connect(printer, timeoutMs);
-  try {
-    if (folder) return { [folder]: describeEntries(await client.list(folder)) } as Listing;
+export function listFiles(printer: PrinterConfig, folder: string | undefined, opts: FtpOptions) {
+  return withCard(printer, opts, async (client): Promise<Listing> => {
+    if (folder) return { [folder]: describeEntries(await client.list(folder)) };
     const root = await client.list("/");
     const result: Listing = { "/": describeEntries(root) };
     for (const name of DEFAULT_FOLDERS) {
@@ -110,9 +132,7 @@ export async function listFiles(printer: PrinterConfig, folder: string | undefin
       }
     }
     return result;
-  } finally {
-    client.close();
-  }
+  });
 }
 
 export interface RemoteFile {
@@ -123,13 +143,12 @@ export interface RemoteFile {
 }
 
 /** Size and date of a file on the SD card, or undefined when there is none by that name. */
-export async function fileInfo(
+export function fileInfo(
   printer: PrinterConfig,
   remotePath: string,
-  timeoutMs: number,
+  opts: FtpOptions,
 ): Promise<RemoteFile | undefined> {
-  const client = await connect(printer, timeoutMs);
-  try {
+  return withCard(printer, opts, async (client) => {
     const at = remotePath.lastIndexOf("/");
     const name = remotePath.slice(at + 1).toLowerCase();
     // The folder is listed instead of asked for the size: the card's file system ignores case.
@@ -139,50 +158,40 @@ export async function fileInfo(
     });
     const entry = entries.find((e) => !e.isDirectory && e.name.toLowerCase() === name);
     return entry && { size: entry.size, modified: entry.rawModifiedAt };
-  } finally {
-    client.close();
-  }
+  });
 }
 
 /** Copies a file from the SD card to a local path. */
-export async function downloadFile(
+export function downloadFile(
   printer: PrinterConfig,
   remotePath: string,
   localPath: string,
-  timeoutMs: number,
+  opts: TransferOptions,
 ) {
-  const client = await connect(printer, timeoutMs);
-  try {
+  return withCard(printer, opts, async (client) => {
+    if (opts.onBytes) client.trackProgress((info) => opts.onBytes!(info.bytes));
     await client.downloadTo(localPath, remotePath);
-  } finally {
-    client.close();
-  }
+  });
 }
 
-/** Uploads a local file to the SD card; returns the bytes written. */
-export async function uploadFile(
+/** Uploads a local file to the SD card. When it is cancelled or breaks off, a part of the file stays there. */
+export function uploadFile(
   printer: PrinterConfig,
   localPath: string,
   remotePath: string,
-  timeoutMs: number,
+  opts: TransferOptions,
 ) {
-  const client = await connect(printer, timeoutMs);
-  try {
+  return withCard(printer, opts, async (client) => {
     const dir = remotePath.slice(0, remotePath.lastIndexOf("/")) || "/";
     if (dir !== "/") await client.ensureDir(dir);
-    const response = await client.uploadFrom(localPath, remotePath);
-    return response;
-  } finally {
-    client.close();
-  }
+    if (opts.onBytes) client.trackProgress((info) => opts.onBytes!(info.bytes));
+    await client.uploadFrom(localPath, remotePath);
+  });
 }
 
 /** Deletes one file on the SD card (never a folder). */
-export async function deleteFile(printer: PrinterConfig, remotePath: string, timeoutMs: number) {
-  const client = await connect(printer, timeoutMs);
-  try {
+export function deleteFile(printer: PrinterConfig, remotePath: string, opts: FtpOptions) {
+  return withCard(printer, opts, async (client) => {
     await client.remove(remotePath);
-  } finally {
-    client.close();
-  }
+  });
 }

@@ -9,6 +9,7 @@ import type { CallOptions, PrinterClient } from "../src/printer/client.js";
 import type { Announcement } from "../src/printer/discover.js";
 import type { Listing } from "../src/printer/ftps.js";
 import type { Fan, PrintAction, StartPrintOptions } from "../src/printer/mqtt.js";
+import { abortError } from "../src/printer/mqtt.js";
 import type { RawReport } from "../src/printer/status.js";
 import type { PrinterEntry } from "../src/printers.js";
 import { makeArchive } from "../src/studio/archive.js";
@@ -96,6 +97,65 @@ export const IDLE_REPORT: RawReport = {
   vt_tray: { id: "254", tray_type: "PETG", tray_color: "FF6A13FF", tray_info_idx: "GFG99" },
 };
 
+/** An A1 that calibrates itself, as one reported it (without serial numbers and the ids of its spools). */
+export const CALIBRATION_REPORT: RawReport = {
+  ...filler,
+  print_type: "system",
+  gcode_state: "RUNNING",
+  gcode_file: "auto_cali_for_user_param.gcode",
+  subtask_name: "auto_cali_for_user_param.gcode",
+  stg: [13, 25, 31, 3, 14, 1],
+  stg_cur: 25,
+  mc_percent: 17,
+  mc_remaining_time: 15,
+  layer_num: 0,
+  total_layer_num: 0,
+  nozzle_temper: 28,
+  nozzle_target_temper: 0,
+  bed_temper: 27,
+  bed_target_temper: 0,
+  // The A1 has no chamber sensor.
+  chamber_temper: 5,
+  nozzle_diameter: "0.4",
+  nozzle_type: "stainless_steel",
+  hms: [{ attr: 0x05000500, code: 0x00010031 }],
+  ams: {
+    tray_now: "255",
+    ams: [
+      {
+        id: "0",
+        tray: [
+          {
+            id: "0",
+            tray_type: "PLA",
+            tray_sub_brands: "PLA Basic",
+            tray_color: "000000FF",
+            tray_info_idx: "GFA00",
+            tag_uid: "A1B2C3D4E5F60708",
+            tray_weight: "1000",
+            remain: 26,
+          },
+          { id: "1" },
+          {
+            id: "2",
+            tray_type: "PLA-S",
+            tray_sub_brands: "Support for PLA",
+            tray_color: "00000000",
+            tray_info_idx: "GFS02",
+            tag_uid: "A1B2C3D4E5F60709",
+            tray_weight: "500",
+            remain: 81,
+          },
+          { id: "3" },
+        ],
+      },
+    ],
+  },
+  vt_tray: { id: "254", tray_type: "" },
+};
+
+export type WatchStep = RawReport | Error | "time is up" | "silence" | (() => Promise<unknown>);
+
 export interface FakeCall {
   method: string;
   printer: string;
@@ -108,12 +168,17 @@ export function fakePrinters(reports: Record<string, RawReport | Error> = {}) {
   const files: Record<string, Listing> = {};
   /** Printers that send only part of their report. */
   const partial = new Set<string>();
-  /** What the printer reports next while somebody watches it; when it runs out, the time is up. */
-  const watched = new Map<string, (RawReport | Error | "time is up")[]>();
+  /**
+   * What the printer reports next while somebody watches it; when it runs out, the time is up.
+   * "silence" lasts until the watcher gives up, a function until its promise resolves.
+   */
+  const watched = new Map<string, WatchStep[]>();
   /** Printers that announce themselves on the network. */
   const announced: Announcement[] = [];
   /** Printers found at another address than the list says. */
   const moved = new Map<string, string>();
+  /** What goes wrong: "light on", "light off", "snapshot", "download" (which then writes only a part). */
+  const broken = new Map<string, Error>();
   /** Files on the SD card with content, by "<printer>:<path>"; upload adds to it. */
   const card = new Map<string, Uint8Array>();
   const record = (method: string, p: PrinterEntry, ...args: unknown[]) =>
@@ -130,13 +195,28 @@ export function fakePrinters(reports: Record<string, RawReport | Error> = {}) {
       record("report", p);
       return { report: structuredClone(reportOf(p)), partial: partial.has(p.name) };
     },
-    watch: async (p, onReport) => {
-      record("watch", p);
+    watch: async (p, onReport, o) => {
+      record("watch", p, { timeoutMs: o.timeoutMs, goneAfterMs: o.goneAfterMs });
       const steps = watched.get(p.name) ?? [];
       while (steps.length) {
         const step = steps.shift()!;
         if (step === "time is up") return;
         if (step instanceof Error) throw step;
+        if (step === "silence") {
+          await new Promise<never>((_, reject) => {
+            const abort = () => {
+              record("watch ended", p);
+              reject(abortError());
+            };
+            if (o.signal?.aborted) abort();
+            o.signal?.addEventListener("abort", abort, { once: true });
+          });
+          return;
+        }
+        if (typeof step === "function") {
+          await step();
+          continue;
+        }
         const next = { ...reportOf(p), ...step };
         reports[p.name] = next;
         if (onReport(structuredClone(next))) return;
@@ -145,8 +225,11 @@ export function fakePrinters(reports: Record<string, RawReport | Error> = {}) {
     discover: async () => announced,
     movedTo: (p) => moved.get(p.name),
     setLight: async (p, on) => {
-      reportOf(p);
+      const report = reportOf(p);
       record("setLight", p, on);
+      const failure = broken.get(on ? "light on" : "light off");
+      if (failure) throw failure;
+      reports[p.name] = { ...report, lights_report: [{ node: "chamber_light", mode: on ? "on" : "off" }] };
       return ok();
     },
     control: async (p, action: PrintAction) => {
@@ -169,6 +252,8 @@ export function fakePrinters(reports: Record<string, RawReport | Error> = {}) {
     snapshot: async (p) => {
       reportOf(p);
       record("snapshot", p);
+      const failure = broken.get("snapshot");
+      if (failure) throw failure;
       return JPEG;
     },
     listFiles: async (p, folder) => {
@@ -189,12 +274,15 @@ export function fakePrinters(reports: Record<string, RawReport | Error> = {}) {
       const data = card.get(`${p.name}:${remote}`);
       return data && { size: data.length, modified: "Dec 20 18:02" };
     },
-    download: async (p, remote, local) => {
+    download: async (p, remote, local, o) => {
       reportOf(p);
       record("download", p, remote);
       const data = card.get(`${p.name}:${remote}`);
       if (!data) throw new Error("550 No such file");
-      await writeFile(local, data);
+      const failure = broken.get("download");
+      await writeFile(local, failure ? data.subarray(0, 3) : data);
+      if (failure) throw failure;
+      o?.onBytes?.(data.length);
     },
     upload: async (p, local, remote) => {
       record("upload", p, local, remote);
@@ -204,7 +292,7 @@ export function fakePrinters(reports: Record<string, RawReport | Error> = {}) {
       record("deleteFile", p, remote);
     },
   };
-  return { client, calls, files, card, partial, reports, watched, announced, moved };
+  return { client, calls, files, card, partial, broken, reports, watched, announced, moved };
 }
 
 /** A sliced .gcode.3mf as Bambu Studio writes it, reduced to what the server reads. */
@@ -238,6 +326,31 @@ export function slicedFile(
             .join("")}</plate>`,
       )
       .join("")}</config>`,
+  });
+}
+
+/** A project as Bambu Studio saves it, reduced to what the server reads: plates with so many objects each. */
+export function projectFile(
+  plates: { objects: number; bed?: string; hidden?: number }[],
+  settings: Record<string, unknown> = {},
+): Uint8Array {
+  let id = 0;
+  const items: string[] = [];
+  const blocks = plates.map(({ objects, bed, hidden = 0 }, i) => {
+    const instances = Array.from({ length: objects + hidden }, (_, n) => {
+      id += 1;
+      items.push(
+        `<item objectid="${id}" transform="1 0 0 0 1 0 0 0 1 50 50 0" printable="${n < objects ? 1 : 0}"/>`,
+      );
+      return `    <model_instance>\n      <metadata key="object_id" value="${id}"/>\n      <metadata key="instance_id" value="0"/>\n    </model_instance>\n`;
+    });
+    const type = bed ? `    <metadata key="bed_type" value="${bed}"/>\n` : "";
+    return `  <plate>\n    <metadata key="plater_id" value="${i + 1}"/>\n    <metadata key="plater_name" value=""/>\n${type}${instances.join("")}  </plate>\n`;
+  });
+  return makeArchive({
+    "3D/3dmodel.model": `<model><metadata name="Application">BambuStudio-02.09.02.65</metadata><build>${items.join("")}</build></model>`,
+    "Metadata/model_settings.config": `<?xml version="1.0"?>\n<config>\n${blocks.join("")}</config>\n`,
+    "Metadata/project_settings.config": JSON.stringify({ filament_colour: ["#112233"], ...settings }),
   });
 }
 
@@ -303,6 +416,7 @@ export async function writePresets(root: string): Promise<{ systemPresets: strin
         instantiation: "true",
         printer_model: `Bambu Lab ${model}`,
         nozzle_diameter: [nozzle],
+        printable_area: model === "A1" ? ["0x0", "256x0", "256x256", "0x256"] : ["0x0", "180x0", "180x180"],
         default_print_profile: `0.20mm Standard @BBL ${code}${nozzle === "0.4" ? "" : ` ${nozzle} nozzle`}`,
         default_filament_profile: [`Bambu PLA Basic @BBL ${code}`],
       });

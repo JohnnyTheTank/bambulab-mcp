@@ -14,9 +14,10 @@ import os from "node:os";
 import path from "node:path";
 import * as z from "zod/v4";
 import { UserError } from "../errors.js";
+import type { TransferCallOptions } from "../printer/client.js";
 import type { RemoteFile } from "../printer/ftps.js";
 import { checkRemotePath } from "../printer/ftps.js";
-import { MULTI_NOZZLE_MODELS, machineProblems, planSlots } from "../printer/match.js";
+import { MULTI_NOZZLE_MODELS, machineProblems, planSlots, spoolNotes } from "../printer/match.js";
 import { FAN_INDEX } from "../printer/mqtt.js";
 import { ACTIVE_STATES, hotends, type RawReport, SPEED_BY_NAME, slicingFacts } from "../printer/status.js";
 import { getPrinter, type PrinterEntry, studioModel } from "../printers.js";
@@ -29,6 +30,7 @@ import {
   result,
   safe,
   type ToolEnv,
+  transferProgress,
   WRITE_IDEMPOTENT,
 } from "./util.js";
 
@@ -86,12 +88,12 @@ async function inspectRemote(
   env: ToolEnv,
   printer: string,
   file: string,
-  signal?: AbortSignal,
+  opts: TransferCallOptions,
 ): Promise<Inspection> {
   const dir = await mkdtemp(path.join(os.tmpdir(), "bambulab-mcp-v2-check-"));
   try {
     const local = path.join(dir, "file.gcode.3mf");
-    await onPrinter(env, printer, (p) => env.printers.download(p, file, local, { signal }));
+    await onPrinter(env, printer, (p) => env.printers.download(p, file, local, opts));
     return await inspect3mf(local).catch((e) => {
       // The message names the temporary copy; the user knows the file by its path on the card.
       throw e instanceof UserError ? new UserError(e.message.replaceAll(local, file)) : e;
@@ -210,7 +212,7 @@ export function registerControlTools(env: ToolEnv, known: string[]) {
     {
       title: "Delete a file on the printer",
       description:
-        "Bambu Lab: deletes one file on a printer's SD card (never a folder). It cannot be undone, so it needs confirm: true after the user agreed. list_files shows the paths.",
+        "Bambu Lab: deletes one file on a printer's SD card (never a folder, never the file of the running print). It cannot be undone, so it needs confirm: true after the user agreed. list_files shows the paths.",
       inputSchema: z.object({
         printer: printerArg(known),
         path: z.string().max(512).describe('Path on the SD card, e.g. "/cache/part.gcode.3mf".'),
@@ -221,10 +223,18 @@ export function registerControlTools(env: ToolEnv, known: string[]) {
     safe(async ({ printer, path: remote, confirm }, ctx) => {
       const file = checkRemotePath(remote);
       if (file.endsWith("/")) throw new UserError("Name a file, not a folder.");
-      getPrinter(env.config, printer);
-      const open = approval(env, ctx, confirm, `Deleting ${file} on ${printer}`);
+      const signal = ctx.mcpReq.signal;
+      if (isPrinting(await fullStateOf(env, printer, signal), file))
+        throw new UserError(`${file} is the file ${printer} is printing. It can be deleted after the print.`);
+      const { value: info } = await onPrinter(env, printer, (p) =>
+        env.printers.fileInfo(p, file, { signal }),
+      );
+      if (!info) throw new UserError(`There is no file ${file} on ${printer}. list_files shows its files.`);
+      const open = approval(env, ctx, confirm, `Deleting ${file} on ${printer}`, [
+        `${Math.round(info.size / 1024)} KB, saved ${info.modified}. It cannot be restored.`,
+      ]);
       if (open) return open;
-      await onPrinter(env, printer, (p) => env.printers.deleteFile(p, file, { signal: ctx.mcpReq.signal }));
+      await onPrinter(env, printer, (p) => env.printers.deleteFile(p, file, { signal }));
       return result(`Deleted ${file} on ${printer}.`, { printer, deleted: file });
     }),
   );
@@ -287,7 +297,16 @@ export function registerPrintTools(env: ToolEnv, known: string[]) {
             `${target} is already on ${printer} (${Math.round(existing.size / 1024)} KB). Choose another \`path\`, or pass overwrite: true to replace it.`,
           );
       }
-      await onPrinter(env, printer, (p) => env.printers.upload(p, file, target, { signal }));
+      const onBytes = transferProgress(ctx, `Uploading ${path.basename(file)} to ${printer}`, info.size);
+      await onPrinter(env, printer, (p) => env.printers.upload(p, file, target, { signal, onBytes })).catch(
+        (e) => {
+          const why =
+            (e as Error)?.name === "AbortError" ? "The upload was cancelled." : (e as Error).message;
+          throw new UserError(
+            `${why} A part of ${target} may be on the SD card of ${printer}. Do not print it; upload it again with overwrite: true.`,
+          );
+        },
+      );
       const { value: written } = await onPrinter(env, printer, (p) =>
         env.printers.fileInfo(p, target, { signal }),
       );
@@ -379,7 +398,8 @@ export function registerPrintTools(env: ToolEnv, known: string[]) {
       const key = cardKey(name, file, info);
       let sliced = inspected.get(key);
       if (!sliced) {
-        sliced = { ...(await inspectRemote(env, name, file, signal)), thumbnail: undefined };
+        const onBytes = transferProgress(ctx, `Reading ${file} from ${name}`, info.size);
+        sliced = { ...(await inspectRemote(env, name, file, { signal, onBytes })), thumbnail: undefined };
         inspected.set(key, sliced);
         // That can take minutes: somebody may have started a print or changed a spool meanwhile.
         report = await fullStateOf(env, name, signal);
@@ -419,8 +439,9 @@ export function registerPrintTools(env: ToolEnv, known: string[]) {
       const source = plan.uses.join(", ");
       const notes = [
         ...plan.notes,
+        ...spoolNotes(plate.filaments, plan.mapping, report),
         ...plan.mismatched.map((p) => `Material differs, accepted: ${p}.`),
-        ...(plate.warnings.length ? [`Slicer warnings: ${plate.warnings.join(", ")}`] : []),
+        ...(plate.warnings.length ? [`Slicer warnings: ${plate.warnings.join(" ")}`] : []),
       ];
       const open = approval(env, ctx, args.confirm, `Starting ${file} on ${name}`, [
         `Plate ${plate.index}${plate.print_time ? `, ${plate.print_time}` : ""}${plate.weight_g ? `, ${plate.weight_g} g` : ""}; ${source}.`,

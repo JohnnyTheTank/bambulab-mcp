@@ -1,9 +1,16 @@
 /** Read tools for the printers: status, camera, SD card files, and the chamber light. */
+import { setTimeout as sleep } from "node:timers/promises";
 import { registerAppTool } from "@modelcontextprotocol/ext-apps/server";
 import * as z from "zod/v4";
 import { explainPrinterError, UserError } from "../errors.js";
 import { checkRemotePath, DEFAULT_FOLDERS, type Listing } from "../printer/ftps.js";
-import { type RawReport, type StatusSummary, statusLine, summarizeReport } from "../printer/status.js";
+import {
+  chamberLight,
+  type RawReport,
+  type StatusSummary,
+  statusLine,
+  summarizeReport,
+} from "../printer/status.js";
 import {
   cameraProtocol,
   describePrinters,
@@ -91,7 +98,7 @@ export function statusText(states: PrinterState[]): string {
       const filaments = s.status.filaments
         ?.map(
           (f) =>
-            `${f.active ? "▶ " : ""}${f.slot} ${[f.type, f.name, f.color].filter(Boolean).join(" ")}${f.remaining_percent !== undefined ? ` ${f.remaining_percent} %` : ""}`,
+            `${f.active ? "▶ " : ""}${f.slot} ${[f.type, f.name, f.color].filter(Boolean).join(" ")}${f.remaining_percent !== undefined ? ` ${f.remaining_percent} %${f.remaining_g !== undefined ? ` (~${f.remaining_g} g)` : ""}` : ""}`,
         )
         .join("; ");
       const units = s.status.ams
@@ -115,6 +122,44 @@ export function statusText(states: PrinterState[]): string {
         .join("\n");
     })
     .join("\n");
+}
+
+/** The camera adapts its exposure for a moment after the light comes on. */
+const LIGHT_SETTLE_MS = 1500;
+
+/** A picture with the chamber light on. Afterwards the light is as it was, also when something failed. */
+async function pictureWithLight(env: ToolEnv, name: string, signal: AbortSignal) {
+  const { value } = await onPrinter(env, name, (p) => env.printers.report(p, { signal }));
+  const before = chamberLight(value.report);
+  const putBack = async (): Promise<string> => {
+    if (before === "on") return "The light was on already.";
+    if (before !== "off") return "The light is on now; the printer did not say how it was before.";
+    // Without the signal: the light goes off again also when the call was cancelled.
+    const off = await onPrinter(env, name, (p) => env.printers.setLight(p, false)).catch(() => undefined);
+    return off?.value.confirmed
+      ? "The light is off again."
+      : `The light may still be on: ${name} did not confirm that it is off. Check with printer_status.`;
+  };
+  try {
+    if (before !== "on") {
+      await onPrinter(env, name, (p) => env.printers.setLight(p, true, { signal }));
+      await sleep(LIGHT_SETTLE_MS, undefined, { signal });
+    }
+    const { value: jpeg } = await onPrinter(env, name, (p) => env.printers.snapshot(p, { signal }));
+    return { jpeg, light: await putBack() };
+  } catch (e) {
+    const light = await putBack();
+    if (signal.aborted || !(e instanceof UserError)) throw e;
+    throw new UserError(`${e.message} ${light}`);
+  }
+}
+
+/** The text and the image of a camera result. */
+function pictureResult(printer: string, jpeg: Buffer, note = "") {
+  const when = new Date().toLocaleString("sv-SE");
+  return result(`Camera of ${printer}, taken ${when}.${note && ` ${note}`}`, {}, [
+    { data: jpeg.toString("base64"), mimeType: "image/jpeg" },
+  ]);
 }
 
 export function registerPrinterTools(env: ToolEnv, known: string[]) {
@@ -154,18 +199,27 @@ export function registerPrinterTools(env: ToolEnv, known: string[]) {
     "camera_snapshot",
     {
       title: "Camera snapshot",
-      description: `Bambu Lab: one current picture from a printer's built-in camera, as a JPEG. A1 and P1 series over their camera port; X1, H2 and P2 series over RTSP, which needs ffmpeg. In a dark room switch the chamber light on first (set_light). Printers: ${fleet}.`,
+      description: `Bambu Lab: one current picture from a printer's built-in camera, as a JPEG. A1 and P1 series over their camera port; X1, H2 and P2 series over RTSP, which needs ffmpeg. It says when the chamber light is off; for a dark room set_light takes a picture with the light on (\`picture: true\`). Printers: ${fleet}.`,
       inputSchema: z.object({ printer: printerArg(known) }),
       annotations: READ,
     },
     safe(async ({ printer }, ctx) => {
-      const { value: jpeg } = await onPrinter(env, printer, (p) =>
-        env.printers.snapshot(p, { signal: ctx.mcpReq.signal }),
-      );
-      const when = new Date().toLocaleString("sv-SE");
-      return result(`Camera of ${printer}, taken ${when}.`, {}, [
-        { data: jpeg.toString("base64"), mimeType: "image/jpeg" },
+      const { signal } = ctx.mcpReq;
+      const [{ value: jpeg }, light] = await Promise.all([
+        onPrinter(env, printer, (p) => env.printers.snapshot(p, { signal })),
+        // Only for the hint, so the picture does not depend on it.
+        onPrinter(env, printer, (p) => env.printers.report(p, { signal, timeoutMs: 3000 })).then(
+          ({ value }) => chamberLight(value.report),
+          () => undefined,
+        ),
       ]);
+      return pictureResult(
+        printer,
+        jpeg,
+        light === "off"
+          ? "The chamber light is off; set_light with picture: true takes one with the light on."
+          : "",
+      );
     }),
   );
 
@@ -193,14 +247,24 @@ export function registerPrinterTools(env: ToolEnv, known: string[]) {
     "set_light",
     {
       title: "Switch the chamber light",
-      description: `Bambu Lab: switches a printer's chamber light on or off, e.g. before a camera picture in a dark room. Printers: ${fleet}.`,
+      description: `Bambu Lab: switches a printer's chamber light on or off. With \`picture: true\` it takes a camera picture with the light on and then puts the light back as it was. Printers: ${fleet}.`,
       inputSchema: z.object({
         printer: printerArg(known),
         on: z.boolean().describe("true switches the light on, false off."),
+        picture: z
+          .boolean()
+          .optional()
+          .describe("With on: true: only for one camera picture, which is returned. Default false."),
       }),
       annotations: WRITE_IDEMPOTENT,
     },
-    safe(async ({ printer, on }, ctx) => {
+    safe(async ({ printer, on, picture }, ctx) => {
+      if (picture) {
+        if (!on)
+          throw new UserError("`picture` needs on: true; the light goes back to how it was afterwards.");
+        const { jpeg, light } = await pictureWithLight(env, printer, ctx.mcpReq.signal);
+        return pictureResult(printer, jpeg, light);
+      }
       const { value } = await onPrinter(env, printer, (p) =>
         env.printers.setLight(p, on, { signal: ctx.mcpReq.signal }),
       );

@@ -8,6 +8,8 @@ export type RawReport = Record<string, unknown> & {
   gcode_state?: string;
   subtask_name?: string;
   stg_cur?: number;
+  /** The stages of the running job, in order. */
+  stg?: number[];
   mc_percent?: number | string;
   layer_num?: number;
   total_layer_num?: number;
@@ -45,6 +47,8 @@ export interface Tray {
   tray_info_idx?: string;
   tag_uid?: string;
   remain?: number | string;
+  /** Grams of filament on a full spool; "0" when unknown. */
+  tray_weight?: string | number;
 }
 export interface AmsUnit {
   id: string | number;
@@ -65,16 +69,17 @@ export const SPEED_LEVELS: Record<number, string> = {
 };
 export const SPEED_BY_NAME = { silent: 1, standard: 2, sport: 3, ludicrous: 4 } as const;
 
+/** As Bambu Studio names them (get_stage_string in DeviceManager.cpp); a stop starts with "paused". */
 export const STAGES: Record<number, string> = {
   0: "printing",
   1: "auto bed leveling",
   2: "preheating bed",
-  3: "sweeping XY mech mode",
+  3: "vibration compensation",
   4: "changing filament",
   5: "M400 pause",
   6: "paused: filament runout",
-  7: "heating hotend",
-  8: "calibrating extrusion",
+  7: "heating nozzle",
+  8: "calibrating dynamic flow",
   9: "scanning bed surface",
   10: "inspecting first layer",
   11: "identifying build plate",
@@ -85,13 +90,13 @@ export const STAGES: Record<number, string> = {
   16: "paused by user",
   17: "paused: front cover fell off",
   18: "calibrating micro lidar",
-  19: "calibrating extrusion flow",
+  19: "calibrating flow ratio",
   20: "paused: nozzle temperature malfunction",
   21: "paused: bed temperature malfunction",
   22: "unloading filament",
   23: "paused: skipped step",
   24: "loading filament",
-  25: "calibrating motor noise",
+  25: "motor noise cancellation",
   26: "paused: AMS lost",
   27: "paused: heat break fan too slow",
   28: "paused: chamber temperature control error",
@@ -102,7 +107,65 @@ export const STAGES: Record<number, string> = {
   33: "paused: cutter error",
   34: "paused: first layer error",
   35: "paused: nozzle clog",
+  36: "measuring motion precision",
+  37: "enhancing motion precision",
+  38: "measuring motion accuracy",
+  39: "calibrating nozzle offset",
+  40: "high temperature auto bed leveling",
+  41: "checking the quick release lever",
+  42: "checking door and upper cover",
+  43: "calibrating laser",
+  44: "checking the platform",
+  45: "confirming BirdsEye camera location",
+  46: "calibrating BirdsEye camera",
+  47: "auto bed leveling, phase 1",
+  48: "auto bed leveling, phase 2",
+  49: "heating chamber",
+  50: "adjusting bed temperature",
+  51: "printing calibration lines",
+  52: "checking the material",
+  53: "calibrating live view camera",
+  54: "waiting for the bed to reach its temperature",
+  55: "checking the material position",
+  56: "calibrating cutting module offset",
+  57: "measuring surface",
+  58: "thermal preconditioning for the first layer",
+  59: "homing blade holder",
+  60: "calibrating camera offset",
+  61: "calibrating blade holder position",
+  62: "testing hotend pick and place",
+  63: "waiting for the chamber temperature to equalize",
+  64: "preparing hotend",
+  65: "calibrating nozzle clumping detection",
+  66: "purifying chamber air",
+  67: "measuring rotary attachment",
+  68: "moving the toolhead above the purge chute",
+  69: "cooling down the nozzle",
+  70: "moving the toolhead to the center of the bed",
+  71: "fitting arcs",
+  72: "detecting the hotend type",
+  73: "checking build plate alignment",
+  74: "looking for foreign objects on the bed",
+  75: "looking for foreign objects under the bed",
+  76: "extruding before the print",
+  77: "preparing AMS",
 };
+
+/**
+ * The printer's own calibration, started on its screen or in Bambu Studio. It reports like a print
+ * under this file name; its remaining time is that of the whole calibration and does not count down
+ * (seen on an A1 and an A1 mini).
+ */
+export const isCalibration = (r: RawReport) =>
+  [r.gcode_file, r.subtask_name].some((name) => typeof name === "string" && /auto_cali_for_user/i.test(name));
+
+/**
+ * HMS codes about the software talking to the printer, not about the print: 0500-0500-0001-0007
+ * (command verification failed) and 0500-0500-0001-0031 (Studio not compatible). An A1 raised the
+ * second one again and again during a print that went well.
+ */
+export const isSoftwareNotice = (h: { attr?: unknown; code?: unknown }) =>
+  Number(h.attr) === 0x05000500 && [0x00010007, 0x00010031].includes(Number(h.code));
 
 const hex4 = (n: number) => (n & 0xffff).toString(16).toUpperCase().padStart(4, "0");
 export const code8 = (n: number) => `${hex4(n >>> 16)}-${hex4(n)}`;
@@ -117,20 +180,42 @@ export interface FilamentEntry {
   slot: string;
   type: string;
   name?: string;
+  /** "#RRGGBB" or "transparent" */
   color?: string;
   remaining_percent?: number;
+  /** About, from the percentage and the spool's full weight. */
+  remaining_g?: number;
   active?: true;
+}
+
+/**
+ * A tray's colour comes as RRGGBBAA. Natural and clear filament has no colour: "00000000", which is
+ * not black. `hex` stands for it where colours are compared: white is the closest.
+ */
+function trayColor(raw: unknown): { hex: string; transparent: boolean } | undefined {
+  if (typeof raw !== "string" || !/^[0-9a-f]{6}/i.test(raw)) return undefined;
+  const hex = `#${raw.slice(0, 6).toUpperCase()}`;
+  const transparent = raw.slice(6, 8) === "00";
+  return { hex: transparent && hex === "#000000" ? "#FFFFFF" : hex, transparent };
+}
+
+/** What is left on a spool. Only spools with a Bambu RFID tag are measured; others report 0 or -1. */
+function remaining(tray: Tray): { percent: number; grams?: number } | undefined {
+  const percent = Number(tray.remain);
+  if (!/[1-9a-f]/i.test(String(tray.tag_uid ?? "")) || !(percent >= 0)) return undefined;
+  const full = Number(tray.tray_weight);
+  return { percent, ...(full > 0 ? { grams: Math.round((full * percent) / 100) } : {}) };
 }
 
 function filament(tray: Tray | undefined, slot: string, activeId: unknown): FilamentEntry | null {
   if (!tray?.tray_type) return null;
   const entry: FilamentEntry = { slot, type: tray.tray_type };
   if (tray.tray_sub_brands) entry.name = tray.tray_sub_brands;
-  if (typeof tray.tray_color === "string" && tray.tray_color.length >= 6)
-    entry.color = `#${tray.tray_color.slice(0, 6)}`;
-  // Only spools with a Bambu RFID tag are measured; others report 0 or -1.
-  const tagged = /[1-9a-f]/i.test(String(tray.tag_uid ?? ""));
-  if (tagged && Number(tray.remain) >= 0) entry.remaining_percent = Number(tray.remain);
+  const color = trayColor(tray.tray_color);
+  if (color) entry.color = color.transparent ? "transparent" : color.hex;
+  const left = remaining(tray);
+  if (left) entry.remaining_percent = left.percent;
+  if (left?.grams !== undefined) entry.remaining_g = left.grams;
   if (activeId !== undefined && String(tray.id) === String(activeId)) entry.active = true;
   return entry;
 }
@@ -165,13 +250,13 @@ export interface LoadedSpool {
   type: string;
   /** Bambu's filament id, e.g. "GFA00"; missing for spools set by hand without a preset. */
   filamentId?: string;
-  /** "#RRGGBB" */
+  /** "#RRGGBB"; for a transparent filament the colour it is compared as. */
   color?: string;
+  transparent?: true;
+  /** Grams left on a spool with a Bambu RFID tag, to about 1 % of the full spool. */
+  remaining_g?: number;
   active: boolean;
 }
-
-const hexColor = (raw: unknown) =>
-  typeof raw === "string" && /^[0-9a-f]{6}/i.test(raw) ? `#${raw.slice(0, 6).toUpperCase()}` : undefined;
 
 /** Every spool the printer knows the material of: the AMS slots, then the external one. */
 export function loadedSpools(report: RawReport): LoadedSpool[] {
@@ -179,12 +264,15 @@ export function loadedSpools(report: RawReport): LoadedSpool[] {
   const spools: LoadedSpool[] = [];
   const add = (tray: Tray, id: number) => {
     if (!tray.tray_type) return;
-    const color = hexColor(tray.tray_color);
+    const color = trayColor(tray.tray_color);
+    const grams = remaining(tray)?.grams;
     spools.push({
       id,
       type: tray.tray_type,
       ...(tray.tray_info_idx ? { filamentId: tray.tray_info_idx } : {}),
-      ...(color ? { color } : {}),
+      ...(color ? { color: color.hex } : {}),
+      ...(color?.transparent ? { transparent: true as const } : {}),
+      ...(grams !== undefined ? { remaining_g: grams } : {}),
       active: now === String(id),
     });
   };
@@ -264,6 +352,8 @@ export interface StatusSummary {
   note?: string;
   job?: string;
   last_job?: string;
+  /** Set while the printer calibrates itself instead of printing. */
+  calibration?: { step?: number; steps?: number };
   stage?: string;
   progress_percent?: number;
   layer?: string;
@@ -280,12 +370,18 @@ export interface StatusSummary {
   filaments?: FilamentEntry[];
   ams?: AmsStatus[];
   errors?: string[];
+  /** Messages about the software talking to the printer; they do not affect the print. */
+  notices?: string[];
   light?: string;
   wifi?: string;
 }
 
 /** Local time as "2026-12-21 20:15". */
 const localMinute = (d: Date) => d.toLocaleString("sv-SE").slice(0, 16);
+
+/** "on", "off" or "flashing"; undefined when the report does not say. */
+export const chamberLight = (r: RawReport): string | undefined =>
+  (r.lights_report ?? []).find((l) => l.node === "chamber_light")?.mode;
 
 export function summarizeReport(
   r: RawReport,
@@ -297,12 +393,19 @@ export function summarizeReport(
   const active = ACTIVE_STATES.has(out.state);
   if (partial) out.note = "The printer sent no full report in time; fields may be missing.";
 
-  if (r.subtask_name) out[active ? "job" : "last_job"] = r.subtask_name;
+  const calibrating = isCalibration(r);
+  if (calibrating) out[active ? "job" : "last_job"] = "calibration";
+  else if (r.subtask_name) out[active ? "job" : "last_job"] = r.subtask_name;
+  if (calibrating && active) {
+    const steps = Array.isArray(r.stg) ? r.stg : [];
+    const at = steps.indexOf(Number(r.stg_cur));
+    out.calibration = at >= 0 ? { step: at + 1, steps: steps.length } : {};
+  }
   if (active) {
     if (r.stg_cur !== undefined && STAGES[r.stg_cur]) out.stage = STAGES[r.stg_cur];
     if (r.mc_percent !== undefined) out.progress_percent = Number(r.mc_percent);
     if (r.total_layer_num) out.layer = `${r.layer_num ?? 0}/${r.total_layer_num}`;
-    if (r.mc_remaining_time !== undefined) {
+    if (r.mc_remaining_time !== undefined && !calibrating) {
       out.remaining_min = Number(r.mc_remaining_time);
       out.finishes_at = localMinute(new Date(now.getTime() + out.remaining_min * 60000));
     }
@@ -311,8 +414,9 @@ export function summarizeReport(
 
   if (r.nozzle_temper !== undefined) out.nozzle_c = temp(r.nozzle_temper, r.nozzle_target_temper);
   if (r.bed_temper !== undefined) out.bed_c = temp(r.bed_temper, r.bed_target_temper);
-  // Printers without a chamber sensor (A1, P1) report 0 or nothing.
-  if (Number(r.chamber_temper) > 0) out.chamber_c = Math.round(Number(r.chamber_temper) * 10) / 10;
+  // Printers without a chamber sensor (A1, P1) report 0, 5 or nothing.
+  if (Number(r.chamber_temper) > 0 && Number(r.chamber_temper) !== 5)
+    out.chamber_c = Math.round(Number(r.chamber_temper) * 10) / 10;
   if (r.nozzle_diameter)
     out.nozzle = [`${r.nozzle_diameter} mm`, r.nozzle_type].filter(Boolean).join(" ").replaceAll("_", " ");
 
@@ -342,16 +446,21 @@ export function summarizeReport(
   if (heads.length > 0) out.nozzles = heads;
 
   const errors: string[] = [];
+  const notices: string[] = [];
   const describe = (kind: "hms" | "print", label: string, code: string) => {
     const text = explain(kind, code);
-    errors.push(`${label} ${code}${text ? `: ${text}` : ""}`);
+    return `${label} ${code}${text ? `: ${text}` : ""}`;
   };
-  if (Number(r.print_error) > 0) describe("print", "print error", code8(Number(r.print_error)));
-  for (const h of r.hms ?? []) describe("hms", "HMS", `${code8(Number(h.attr))}-${code8(Number(h.code))}`);
+  if (Number(r.print_error) > 0) errors.push(describe("print", "print error", code8(Number(r.print_error))));
+  for (const h of r.hms ?? [])
+    (isSoftwareNotice(h) ? notices : errors).push(
+      describe("hms", "HMS", `${code8(Number(h.attr))}-${code8(Number(h.code))}`),
+    );
   if (errors.length > 0) out.errors = errors;
+  if (notices.length > 0) out.notices = notices;
 
-  const lamp = (r.lights_report ?? []).find((l) => l.node === "chamber_light");
-  if (lamp) out.light = lamp.mode;
+  const lamp = chamberLight(r);
+  if (lamp) out.light = lamp;
   if (r.wifi_signal) out.wifi = r.wifi_signal;
   return out;
 }
@@ -359,7 +468,9 @@ export function summarizeReport(
 /** One line per printer for the text the model reads; the JSON carries the details. */
 export function statusLine(name: string, s: StatusSummary): string {
   const parts = [`${name}: ${s.state}`];
-  if (s.job) parts.push(`"${s.job}"`);
+  const { calibration: cal } = s;
+  if (cal) parts.push(`calibrating itself${cal.step ? `, step ${cal.step} of ${cal.steps}` : ""}`);
+  else if (s.job) parts.push(`"${s.job}"`);
   else if (s.last_job) parts.push(`last job "${s.last_job}"`);
   if (s.stage && s.stage !== "printing") parts.push(s.stage);
   if (s.progress_percent !== undefined) parts.push(`${s.progress_percent} %`);
@@ -377,6 +488,7 @@ export function statusLine(name: string, s: StatusSummary): string {
     );
   if (s.bed_c) parts.push(`bed ${s.bed_c.now}/${s.bed_c.target} °C`);
   if (s.errors?.length) parts.push(`errors: ${s.errors.join(", ")}`);
+  if (s.notices?.length) parts.push(`notices, not about the print: ${s.notices.join(", ")}`);
   return parts.join(", ");
 }
 
